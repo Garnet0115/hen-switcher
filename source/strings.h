@@ -1,0 +1,291 @@
+// strings.h - UI string table (Japanese / English).
+// T(STR_xxx) resolves through g_lang (0 = Japanese, 1 = English;
+// defined in main.c before this header is included).
+// Japanese text uses only glyphs baked into the bundled font atlas
+// (see font_data.h charset); tools/check_strings.py verifies this.
+
+#ifndef HEN_SWITCHER_STRINGS_H
+#define HEN_SWITCHER_STRINGS_H
+
+enum StrId {
+    STR_TITLE,
+    STR_SUBTITLE,
+    STR_MENU_PROFILES,
+    STR_MENU_PLUGINS,
+    STR_MENU_DOWNLOAD,
+    STR_MENU_PREV,
+    STR_MENU_LANG,
+    STR_CURRENT,
+    STR_GUESS_OKAIHEN_FOLDER,
+    STR_GUESS_OKAIHEN_FLAT,
+    STR_GUESS_UNKNOWN,
+    STR_GUESS_NONE,
+    STR_SNAPSHOT_OK,
+    STR_SNAPSHOT_MISSING,
+    STR_SNAPSHOT_NOW,
+    STR_HINT_HOME,
+    STR_HINT_LIST,
+    STR_HINT_BACK,
+    STR_SELECT,
+    STR_BACK,
+    STR_CANCEL,
+    STR_CONFIRM,
+    STR_YES_SWITCH,
+    STR_PROFILES_TITLE,
+    STR_NO_PROFILES,
+    STR_PROFILE_SWITCHABLE,
+    STR_PROFILE_INCOMPLETE,
+    STR_MATCHES_CURRENT,
+    STR_SWITCH_CONFIRM_TITLE,
+    STR_SWITCH_CONFIRM_BODY,
+    STR_SWITCH_REFUSED_NOSNAP,
+    STR_SWITCH_REFUSED_INCOMPLETE,
+    STR_SNAPSHOT_PICK_TITLE,
+    STR_SNAPSHOT_PICK_BODY,
+    STR_SNAPSHOT_EXISTS,
+    STR_SNAPSHOT_DONE,
+    STR_WORKING,
+    STR_SWITCH_DONE_TITLE,
+    STR_SWITCH_DONE_BODY,
+    STR_REBOOT_NOW,
+    STR_EXIT_LATER,
+    STR_PLUGINS_TITLE,
+    STR_PLUGINS_WARN,
+    STR_NO_PLUGINS,
+    STR_PLUGIN_ON,
+    STR_PLUGIN_OFF,
+    STR_PLUGIN_OTHER,
+    STR_PLUGIN_TOGGLED,
+    STR_PROFILE_PLUGINS_TITLE,
+    STR_DOWNLOAD_TITLE,
+    STR_DOWNLOAD_NOTE,
+    STR_DOWNLOAD_CHECKING,
+    STR_DOWNLOAD_LATEST,
+    STR_DOWNLOAD_CONFIRM_BODY,
+    STR_DOWNLOADING,
+    STR_DOWNLOAD_DONE,
+    STR_DOWNLOAD_FAILED,
+    STR_SRC_OFFICIAL,
+    STR_SRC_OKAIHEN,
+    STR_SRC_NX2FLOW,
+    STR_SRC_OFFICIAL_DESC,
+    STR_SRC_OKAIHEN_DESC,
+    STR_SRC_NX2FLOW_DESC,
+    STR_PREV_TITLE,
+    STR_NO_PREV,
+    STR_PREV_RESTORE_CONFIRM,
+    STR_ERROR_TITLE,
+    STR_OK,
+    STR_FILES,
+    STR_SIZE_MB,
+    STR_CREATED,
+    STR_BASE,
+    STR_SOURCE,
+    STR_COUNT
+};
+
+static const char* const STRINGS_JA[STR_COUNT] = {
+    [STR_TITLE] = "HEN 切替",
+    [STR_SUBTITLE] = "kaiHEN / okaihen プロファイル切替とプラグイン設定",
+    [STR_MENU_PROFILES] = "プロファイル一覧・切替",
+    [STR_MENU_PLUGINS] = "プラグイン設定（現在の環境）",
+    [STR_MENU_DOWNLOAD] = "HEN をダウンロード",
+    [STR_MENU_PREV] = "直前の環境に戻す（prev バックアップ）",
+    [STR_MENU_LANG] = "言語 / Language",
+    [STR_CURRENT] = "現在の環境",
+    [STR_GUESS_OKAIHEN_FOLDER] = "okaihen らしい（フォルダ形式プラグイン）",
+    [STR_GUESS_OKAIHEN_FLAT] = "okaihen らしい（nupvfs あり）",
+    [STR_GUESS_UNKNOWN] = "公式 kaiHEN かHEN（かいへん版） か不明",
+    [STR_GUESS_NONE] = "/kaihen が見つかりません",
+    [STR_SNAPSHOT_OK] = "現在の環境は保存済みプロファイルとおなじです",
+    [STR_SNAPSHOT_MISSING] = "現在の環境は未保存です。切替の前に保存が必要です",
+    [STR_SNAPSHOT_NOW] = "現在の環境を保存する",
+    [STR_HINT_HOME] = "上下: 選択  A: 決定  +: 終了",
+    [STR_HINT_LIST] = "上下: 選択  A: 決定  B: 戻る",
+    [STR_HINT_BACK] = "B: 戻る",
+    [STR_SELECT] = "決定",
+    [STR_BACK] = "戻る",
+    [STR_CANCEL] = "取消",
+    [STR_CONFIRM] = "確認",
+    [STR_YES_SWITCH] = "切替を実行",
+    [STR_PROFILES_TITLE] = "プロファイル",
+    [STR_NO_PROFILES] = "保存済みプロファイルがありません。\nまず現在の環境を保存してください。",
+    [STR_PROFILE_SWITCHABLE] = "切替可能",
+    [STR_PROFILE_INCOMPLETE] = "不足ファイルあり（切替不可）",
+    [STR_MATCHES_CURRENT] = "現在とおなじ",
+    [STR_SWITCH_CONFIRM_TITLE] = "このプロファイルに切り替えますか？",
+    [STR_SWITCH_CONFIRM_BODY] =
+        "現在の /kaihen は kaihen.prev-日時 に退避されます（削除されません）。\n"
+        "切替は次回起動から有効です。今動いている HEN は変わりません。\n"
+        "切替後は再起動して Civ7 の Load Game から入り直してください。",
+    [STR_SWITCH_REFUSED_NOSNAP] =
+        "現在の環境がどのプロファイルともおなじではありません。\n"
+        "たいせつな環境を失わないため、先に現在の環境を保存してください。",
+    [STR_SWITCH_REFUSED_INCOMPLETE] =
+        "このプロファイルには必須ファイルが不足しています。\n切替はできません。",
+    [STR_SNAPSHOT_PICK_TITLE] = "保存先スロット",
+    [STR_SNAPSHOT_PICK_BODY] =
+        "現在の /kaihen と hbmenu.nro をまるごと保存します。\n"
+        "おなじ名前のスロットがある場合は古い方を退避してから上書きします（削除しません）。",
+    [STR_SNAPSHOT_EXISTS] = "既存あり（退避して上書き）",
+    [STR_SNAPSHOT_DONE] = "保存が完了しました。",
+    [STR_WORKING] = "実行中… でんげんを切らないでください",
+    [STR_SWITCH_DONE_TITLE] = "切替が完了しました",
+    [STR_SWITCH_DONE_BODY] =
+        "SD カード上のファイルが入れ替わりました。\n"
+        "今動いている HEN はまだ前のままです。\n"
+        "再起動して Civ7 の Load Game から入り直すと新しい環境になります。\n"
+        "直前の環境は kaihen.prev-日時 フォルダに残っています。",
+    [STR_REBOOT_NOW] = "今すぐ再起動",
+    [STR_EXIT_LATER] = "終了する（後で手動再起動）",
+    [STR_PLUGINS_TITLE] = "プラグイン（現在の /kaihen）",
+    [STR_PLUGINS_WARN] =
+        "A で有効/無効を切替。変更は次回起動から有効です。\n"
+        "不明なプラグインや残ったプラグインは起動を止めることがあります。\n"
+        "無効にすると現在の環境が保存済みとおなじでなくなり、切替前に再保存が必要です。",
+    [STR_NO_PLUGINS] = "プラグインがありません。",
+    [STR_PLUGIN_ON] = "有効",
+    [STR_PLUGIN_OFF] = "無効",
+    [STR_PLUGIN_OTHER] = "不明形式（操作不可）",
+    [STR_PLUGIN_TOGGLED] = "プラグインをうつしました。次回起動から有効です。",
+    [STR_PROFILE_PLUGINS_TITLE] = "プロファイル内のプラグイン（見るだけ）",
+    [STR_DOWNLOAD_TITLE] = "HEN ダウンロード",
+    [STR_DOWNLOAD_NOTE] =
+        "GitHub から取得してプロファイルとして保存します（現在の /kaihen は触りません）。\n"
+        "保存先は *-dl プロファイルで、保存スロットは上書きしません。\n"
+        "オンライン接続が必要です。90DNS 設定のまま接続してください。",
+    [STR_DOWNLOAD_CHECKING] = "最新版を確認中…",
+    [STR_DOWNLOAD_LATEST] = "最新版",
+    [STR_DOWNLOAD_CONFIRM_BODY] =
+        "ダウンロードしてプロファイルとして保存します。\n"
+        "現在の環境は変わりません。切替はプロファイル一覧から別に行います。",
+    [STR_DOWNLOADING] = "ダウンロード中…",
+    [STR_DOWNLOAD_DONE] = "プロファイルとして保存しました。切替は一覧から行ってください。",
+    [STR_DOWNLOAD_FAILED] = "ダウンロードに失敗しました。ログを確認してください。",
+    [STR_SRC_OFFICIAL] = "公式 kaiHEN（ダウンロード）",
+    [STR_SRC_OKAIHEN] = "okaihen（ダウンロード）",
+    [STR_SRC_NX2FLOW] = "nx2-flow HEN かいへん版（ダウンロード）",
+    [STR_SRC_OFFICIAL_DESC] = "ouncebrew/kaihen の完全セット",
+    [STR_SRC_OKAIHEN_DESC] =
+        "公式ベースに okaihen を重ねたセット（nupvfs は入っていません）",
+    [STR_SRC_NX2FLOW_DESC] =
+        "SeanHeuc 版ベースに nx2-flow かいへん hen/ro を重ねたセット",
+    [STR_PREV_TITLE] = "prev バックアップ",
+    [STR_NO_PREV] = "prev バックアップがありません。",
+    [STR_PREV_RESTORE_CONFIRM] =
+        "この prev バックアップに戻しますか？\n"
+        "現在の環境は新しい prev バックアップとして退避されます。",
+    [STR_ERROR_TITLE] = "エラー",
+    [STR_OK] = "OK",
+    [STR_FILES] = "ファイル",
+    [STR_SIZE_MB] = "MB",
+    [STR_CREATED] = "作成",
+    [STR_BASE] = "ベース",
+    [STR_SOURCE] = "入手元",
+};
+
+static const char* const STRINGS_EN[STR_COUNT] = {
+    [STR_TITLE] = "HEN Switcher",
+    [STR_SUBTITLE] = "kaiHEN / okaihen profiles + plugin manager",
+    [STR_MENU_PROFILES] = "Profiles / switch",
+    [STR_MENU_PLUGINS] = "Plugins (current environment)",
+    [STR_MENU_DOWNLOAD] = "Download a HEN",
+    [STR_MENU_PREV] = "Restore previous set (prev backup)",
+    [STR_MENU_LANG] = "Language / 言語",
+    [STR_CURRENT] = "Current environment",
+    [STR_GUESS_OKAIHEN_FOLDER] = "Looks like okaihen (folder-layout plugins)",
+    [STR_GUESS_OKAIHEN_FLAT] = "Looks like okaihen (nupvfs present)",
+    [STR_GUESS_UNKNOWN] = "Official kaiHEN or modified HEN (unknown)",
+    [STR_GUESS_NONE] = "/kaihen not found",
+    [STR_SNAPSHOT_OK] = "Current set matches a saved profile",
+    [STR_SNAPSHOT_MISSING] = "Current set is NOT saved. Snapshot required before switching",
+    [STR_SNAPSHOT_NOW] = "Snapshot current set",
+    [STR_HINT_HOME] = "Up/Down: select  A: OK  +: exit",
+    [STR_HINT_LIST] = "Up/Down: select  A: OK  B: back",
+    [STR_HINT_BACK] = "B: back",
+    [STR_SELECT] = "OK",
+    [STR_BACK] = "Back",
+    [STR_CANCEL] = "Cancel",
+    [STR_CONFIRM] = "Confirm",
+    [STR_YES_SWITCH] = "Switch now",
+    [STR_PROFILES_TITLE] = "Profiles",
+    [STR_NO_PROFILES] = "No saved profiles yet.\nSnapshot the current set first.",
+    [STR_PROFILE_SWITCHABLE] = "switchable",
+    [STR_PROFILE_INCOMPLETE] = "missing files (cannot switch)",
+    [STR_MATCHES_CURRENT] = "matches current",
+    [STR_SWITCH_CONFIRM_TITLE] = "Switch to this profile?",
+    [STR_SWITCH_CONFIRM_BODY] =
+        "The current /kaihen is kept as kaihen.prev-<date> (never deleted).\n"
+        "The switch applies from the next boot; the running HEN does not change.\n"
+        "After switching, reboot and re-enter via Civ7 Load Game.",
+    [STR_SWITCH_REFUSED_NOSNAP] =
+        "The current set matches no saved profile.\n"
+        "Snapshot it first so the known-good setup cannot be lost.",
+    [STR_SWITCH_REFUSED_INCOMPLETE] =
+        "This profile is missing required files.\nIt cannot be switched to.",
+    [STR_SNAPSHOT_PICK_TITLE] = "Snapshot slot",
+    [STR_SNAPSHOT_PICK_BODY] =
+        "Saves the whole current /kaihen and hbmenu.nro.\n"
+        "An existing slot is moved aside first (never deleted).",
+    [STR_SNAPSHOT_EXISTS] = "exists (moved aside, then overwritten)",
+    [STR_SNAPSHOT_DONE] = "Snapshot saved.",
+    [STR_WORKING] = "Working... do not power off",
+    [STR_SWITCH_DONE_TITLE] = "Switch complete",
+    [STR_SWITCH_DONE_BODY] =
+        "The files on the SD card have been swapped.\n"
+        "The running HEN is still the old one.\n"
+        "Reboot and re-enter via Civ7 Load Game to use the new set.\n"
+        "The previous set remains in the kaihen.prev-<date> folder.",
+    [STR_REBOOT_NOW] = "Reboot now",
+    [STR_EXIT_LATER] = "Exit (reboot manually later)",
+    [STR_PLUGINS_TITLE] = "Plugins (current /kaihen)",
+    [STR_PLUGINS_WARN] =
+        "A toggles enabled/disabled. Applies from next boot.\n"
+        "Unknown or leftover plugins can stall boot.\n"
+        "Toggling makes the current set differ from its snapshot;\n"
+        "snapshot again before switching.",
+    [STR_NO_PLUGINS] = "No plugins.",
+    [STR_PLUGIN_ON] = "enabled",
+    [STR_PLUGIN_OFF] = "disabled",
+    [STR_PLUGIN_OTHER] = "unknown layout (locked)",
+    [STR_PLUGIN_TOGGLED] = "Plugin moved. Applies from next boot.",
+    [STR_PROFILE_PLUGINS_TITLE] = "Plugins in profile (read-only)",
+    [STR_DOWNLOAD_TITLE] = "Download HEN",
+    [STR_DOWNLOAD_NOTE] =
+        "Fetched from GitHub and saved as a profile (live /kaihen untouched).\n"
+        "Saved as *-dl profiles; snapshot slots are never overwritten.\n"
+        "Needs an online connection; keep your 90DNS settings as they are.",
+    [STR_DOWNLOAD_CHECKING] = "Checking latest release...",
+    [STR_DOWNLOAD_LATEST] = "latest",
+    [STR_DOWNLOAD_CONFIRM_BODY] =
+        "Download and save as a profile.\n"
+        "The current environment does not change; switch separately\n"
+        "from the profile list.",
+    [STR_DOWNLOADING] = "Downloading...",
+    [STR_DOWNLOAD_DONE] = "Saved as a profile. Switch from the profile list.",
+    [STR_DOWNLOAD_FAILED] = "Download failed. Check the log.",
+    [STR_SRC_OFFICIAL] = "Official kaiHEN (download)",
+    [STR_SRC_OKAIHEN] = "okaihen (download)",
+    [STR_SRC_NX2FLOW] = "nx2-flow modified HEN (download)",
+    [STR_SRC_OFFICIAL_DESC] = "Full set from ouncebrew/kaihen",
+    [STR_SRC_OKAIHEN_DESC] =
+        "okaihen overlaid on the official base (no nupvfs included)",
+    [STR_SRC_NX2FLOW_DESC] =
+        "nx2-flow hen/ro overlaid on the SeanHeuc base",
+    [STR_PREV_TITLE] = "Prev backups",
+    [STR_NO_PREV] = "No prev backups.",
+    [STR_PREV_RESTORE_CONFIRM] =
+        "Restore this prev backup?\n"
+        "The current set is kept as a new prev backup.",
+    [STR_ERROR_TITLE] = "Error",
+    [STR_OK] = "OK",
+    [STR_FILES] = "files",
+    [STR_SIZE_MB] = "MB",
+    [STR_CREATED] = "created",
+    [STR_BASE] = "base",
+    [STR_SOURCE] = "source",
+};
+
+#define T(id) (g_lang ? STRINGS_EN[id] : STRINGS_JA[id])
+
+#endif // HEN_SWITCHER_STRINGS_H

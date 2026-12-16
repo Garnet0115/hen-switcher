@@ -1,0 +1,615 @@
+// logic.h - pure logic for hen-switcher (host-testable, no libnx).
+//
+// Covers: FNV-1a 64 hashing, profile.txt metadata + file manifest
+// parse/serialize/compare, plugin layout classification, swap-plan
+// generation, zip entry safety + per-source entry mapping, GitHub
+// release JSON field extraction and asset selection.
+
+#ifndef HEN_SWITCHER_LOGIC_H
+#define HEN_SWITCHER_LOGIC_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+// ------------------------------------------------------------ hashing
+
+// FNV-1a 64-bit. Not cryptographic; used to detect copy corruption
+// and to tell whether the live set still matches a stored profile.
+#define FNV1A64_OFFSET 14695981039346656037ull
+#define FNV1A64_PRIME 1099511628211ull
+
+static inline uint64_t fnv1a64_update(uint64_t h, const void* data,
+                                      size_t len) {
+    const unsigned char* p = (const unsigned char*)data;
+    for (size_t i = 0; i < len; i++) {
+        h ^= p[i];
+        h *= FNV1A64_PRIME;
+    }
+    return h;
+}
+
+static inline uint64_t fnv1a64(const void* data, size_t len) {
+    return fnv1a64_update(FNV1A64_OFFSET, data, len);
+}
+
+// ------------------------------------------------------------ manifest
+
+#define MANIFEST_MAX_FILES 512
+#define MANIFEST_PATH_MAX 256
+
+typedef struct {
+    char path[MANIFEST_PATH_MAX]; // e.g. "kaihen/bin/hen/main", "hbmenu.nro"
+    unsigned long long size;
+    uint64_t hash;
+} ManifestEntry;
+
+typedef struct {
+    ManifestEntry entries[MANIFEST_MAX_FILES];
+    int count;
+    bool overflow; // more files than MANIFEST_MAX_FILES were seen
+} Manifest;
+
+static inline void manifest_init(Manifest* m) {
+    memset(m, 0, sizeof(*m));
+}
+
+// Insert keeping entries sorted by path; duplicate path replaces.
+static inline bool manifest_add(Manifest* m, const char* path,
+                                unsigned long long size, uint64_t hash) {
+    if (strlen(path) >= MANIFEST_PATH_MAX)
+        return false;
+    int lo = 0, hi = m->count;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        int c = strcmp(path, m->entries[mid].path);
+        if (c == 0) {
+            m->entries[mid].size = size;
+            m->entries[mid].hash = hash;
+            return true;
+        }
+        if (c < 0)
+            hi = mid;
+        else
+            lo = mid + 1;
+    }
+    if (m->count >= MANIFEST_MAX_FILES) {
+        m->overflow = true;
+        return false;
+    }
+    memmove(&m->entries[lo + 1], &m->entries[lo],
+            (size_t)(m->count - lo) * sizeof(ManifestEntry));
+    snprintf(m->entries[lo].path, MANIFEST_PATH_MAX, "%s", path);
+    m->entries[lo].size = size;
+    m->entries[lo].hash = hash;
+    m->count++;
+    return true;
+}
+
+static inline const ManifestEntry* manifest_find(const Manifest* m,
+                                                 const char* path) {
+    int lo = 0, hi = m->count - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        int c = strcmp(path, m->entries[mid].path);
+        if (c == 0)
+            return &m->entries[mid];
+        if (c < 0)
+            hi = mid - 1;
+        else
+            lo = mid + 1;
+    }
+    return NULL;
+}
+
+// Exact set equality (paths, sizes, hashes). Overflow never matches.
+static inline bool manifest_equal(const Manifest* a, const Manifest* b) {
+    if (a->overflow || b->overflow || a->count != b->count)
+        return false;
+    for (int i = 0; i < a->count; i++) {
+        if (strcmp(a->entries[i].path, b->entries[i].path) != 0 ||
+            a->entries[i].size != b->entries[i].size ||
+            a->entries[i].hash != b->entries[i].hash)
+            return false;
+    }
+    return true;
+}
+
+static inline unsigned long long manifest_total_size(const Manifest* m) {
+    unsigned long long total = 0;
+    for (int i = 0; i < m->count; i++)
+        total += m->entries[i].size;
+    return total;
+}
+
+// ------------------------------------------------------- profile.txt
+//
+// Format (one key=value per line, '#' comments):
+//   name=okaihen (snapshot)
+//   id=okaihen
+//   base=okaihen v2.0.0 / official 20261201.1
+//   created=2026-12-16 21:30:00
+//   source=snapshot | download:... | manual
+//   file=kaihen/bootstrap.bin<TAB>38592<TAB>0123456789abcdef
+//   file=hbmenu.nro<TAB>...<TAB>...
+
+typedef struct {
+    char name[128];
+    char id[64];
+    char base[192];
+    char created[64];
+    char source[192];
+    Manifest manifest;
+} ProfileMeta;
+
+static inline void profile_meta_init(ProfileMeta* p) {
+    memset(p, 0, sizeof(*p));
+    manifest_init(&p->manifest);
+}
+
+// Parse profile.txt contents. Returns false only on a malformed
+// file= line (unknown keys and comments are ignored).
+static inline bool profile_meta_parse(const char* text, ProfileMeta* out) {
+    profile_meta_init(out);
+    const char* p = text;
+    while (*p) {
+        const char* eol = strchr(p, '\n');
+        size_t len = eol ? (size_t)(eol - p) : strlen(p);
+        char line[640];
+        if (len >= sizeof(line))
+            len = sizeof(line) - 1;
+        memcpy(line, p, len);
+        line[len] = '\0';
+        if (len && line[len - 1] == '\r')
+            line[len - 1] = '\0';
+        p = eol ? eol + 1 : p + strlen(p);
+
+        if (!line[0] || line[0] == '#')
+            continue;
+        char* eq = strchr(line, '=');
+        if (!eq)
+            continue;
+        *eq = '\0';
+        const char* key = line;
+        const char* val = eq + 1;
+        if (strcmp(key, "name") == 0)
+            snprintf(out->name, sizeof(out->name), "%s", val);
+        else if (strcmp(key, "id") == 0)
+            snprintf(out->id, sizeof(out->id), "%s", val);
+        else if (strcmp(key, "base") == 0)
+            snprintf(out->base, sizeof(out->base), "%s", val);
+        else if (strcmp(key, "created") == 0)
+            snprintf(out->created, sizeof(out->created), "%s", val);
+        else if (strcmp(key, "source") == 0)
+            snprintf(out->source, sizeof(out->source), "%s", val);
+        else if (strcmp(key, "file") == 0) {
+            // file=<path>\t<size>\t<hash hex>
+            char path[MANIFEST_PATH_MAX];
+            unsigned long long size = 0;
+            unsigned long long hash = 0;
+            const char* tab1 = strchr(val, '\t');
+            if (!tab1)
+                return false;
+            size_t plen = (size_t)(tab1 - val);
+            if (plen == 0 || plen >= sizeof(path))
+                return false;
+            memcpy(path, val, plen);
+            path[plen] = '\0';
+            char* end = NULL;
+            size = strtoull(tab1 + 1, &end, 10);
+            if (!end || *end != '\t')
+                return false;
+            hash = strtoull(end + 1, &end, 16);
+            if (end == val)
+                return false;
+            if (!manifest_add(&out->manifest, path, size, (uint64_t)hash))
+                return false;
+        }
+    }
+    return true;
+}
+
+// Serialize into buf. Returns bytes written, or -1 if it does not fit.
+static inline int profile_meta_serialize(const ProfileMeta* p, char* buf,
+                                         size_t buf_size) {
+    size_t used = 0;
+    int n = snprintf(buf, buf_size,
+                     "# hen-switcher profile\n"
+                     "name=%s\nid=%s\nbase=%s\ncreated=%s\nsource=%s\n",
+                     p->name, p->id, p->base, p->created, p->source);
+    if (n < 0 || (size_t)n >= buf_size)
+        return -1;
+    used = (size_t)n;
+    for (int i = 0; i < p->manifest.count; i++) {
+        const ManifestEntry* e = &p->manifest.entries[i];
+        n = snprintf(buf + used, buf_size - used, "file=%s\t%llu\t%016llx\n",
+                     e->path, e->size, (unsigned long long)e->hash);
+        if (n < 0 || (size_t)n >= buf_size - used)
+            return -1;
+        used += (size_t)n;
+    }
+    return (int)used;
+}
+
+// A profile id becomes a folder name: [a-z0-9._-], no leading dot,
+// never "." or "..", and not one of our temp/prev prefixes.
+static inline bool profile_id_valid(const char* id) {
+    if (!id || !id[0] || id[0] == '.')
+        return false;
+    if (strcmp(id, ".") == 0 || strcmp(id, "..") == 0)
+        return false;
+    size_t len = strlen(id);
+    if (len > 48)
+        return false;
+    for (size_t i = 0; i < len; i++) {
+        char c = id[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                  c == '-' || c == '_' || c == '.';
+        if (!ok)
+            return false;
+    }
+    if (strstr(id, ".."))
+        return false;
+    return true;
+}
+
+// ------------------------------------------------------------ plugins
+//
+// Two layouts coexist:
+//   flat:   plugins/<name>.nso
+//   folder: plugins/<name>/<name>.nso   (okaihen v2.0.0 form)
+// A folder whose inner .nso does not match the folder name, or any
+// other file, is "other" and is listed but never toggled.
+
+typedef enum {
+    PLUGIN_FLAT,
+    PLUGIN_FOLDER,
+    PLUGIN_OTHER,
+} PluginLayout;
+
+// Classify one entry found directly inside a plugins directory.
+// is_dir: entry is a directory. inner_nso: for a directory, the name
+// of a "<dirname>.nso" file inside it if present, else NULL.
+// name_out receives the plugin display name (without .nso).
+static inline PluginLayout plugin_classify(const char* entry, bool is_dir,
+                                           const char* inner_nso,
+                                           char* name_out, size_t name_size) {
+    if (!is_dir) {
+        size_t len = strlen(entry);
+        if (len > 4 && strcmp(entry + len - 4, ".nso") == 0) {
+            if (name_out)
+                snprintf(name_out, name_size, "%.*s", (int)(len - 4), entry);
+            return PLUGIN_FLAT;
+        }
+        if (name_out)
+            snprintf(name_out, name_size, "%s", entry);
+        return PLUGIN_OTHER;
+    }
+    if (name_out)
+        snprintf(name_out, name_size, "%s", entry);
+    if (inner_nso) {
+        char expect[MANIFEST_PATH_MAX];
+        snprintf(expect, sizeof(expect), "%s.nso", entry);
+        if (strcmp(inner_nso, expect) == 0)
+            return PLUGIN_FOLDER;
+    }
+    return PLUGIN_OTHER;
+}
+
+// ---------------------------------------------------------- swap plan
+//
+// A switch is a sequence of renames. The plan is generated up front
+// (pure, host-tested) and executed step by step; on failure the
+// completed steps are undone in reverse order.
+
+typedef enum {
+    SWAP_RENAME, // rename(from, to); to must not exist
+} SwapOpKind;
+
+typedef struct {
+    SwapOpKind kind;
+    char from[MANIFEST_PATH_MAX];
+    char to[MANIFEST_PATH_MAX];
+    char label[64]; // for logging
+} SwapStep;
+
+#define SWAP_MAX_STEPS 8
+
+typedef struct {
+    SwapStep steps[SWAP_MAX_STEPS];
+    int count;
+} SwapPlan;
+
+// Build the rename plan for installing a staged set:
+//   live_kaihen -> prev_kaihen        (if live exists)
+//   stage_kaihen -> live_kaihen
+//   live_hbmenu -> prev_hbmenu        (if both live and staged exist)
+//   stage_hbmenu -> live_hbmenu       (if staged exists)
+// Paths are full SD paths ("sdmc:/kaihen" etc.).
+static inline bool swap_plan_build(SwapPlan* plan, const char* live_kaihen,
+                                   const char* prev_kaihen,
+                                   const char* stage_kaihen,
+                                   bool live_kaihen_exists,
+                                   const char* live_hbmenu,
+                                   const char* prev_hbmenu,
+                                   const char* stage_hbmenu,
+                                   bool live_hbmenu_exists,
+                                   bool stage_hbmenu_exists) {
+    memset(plan, 0, sizeof(*plan));
+    struct {
+        const char* from;
+        const char* to;
+        const char* label;
+        bool include;
+    } rows[] = {
+        {live_kaihen, prev_kaihen, "live kaihen -> prev backup",
+         live_kaihen_exists},
+        {stage_kaihen, live_kaihen, "staged kaihen -> live", true},
+        {live_hbmenu, prev_hbmenu, "live hbmenu -> prev backup",
+         live_hbmenu_exists && stage_hbmenu_exists},
+        {stage_hbmenu, live_hbmenu, "staged hbmenu -> live",
+         stage_hbmenu_exists},
+    };
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        if (!rows[i].include)
+            continue;
+        if (plan->count >= SWAP_MAX_STEPS)
+            return false;
+        if (strlen(rows[i].from) >= MANIFEST_PATH_MAX ||
+            strlen(rows[i].to) >= MANIFEST_PATH_MAX)
+            return false;
+        SwapStep* s = &plan->steps[plan->count++];
+        s->kind = SWAP_RENAME;
+        snprintf(s->from, sizeof(s->from), "%s", rows[i].from);
+        snprintf(s->to, sizeof(s->to), "%s", rows[i].to);
+        snprintf(s->label, sizeof(s->label), "%s", rows[i].label);
+    }
+    return plan->count > 0;
+}
+
+// ------------------------------------------------------- zip handling
+
+// A zip entry path is safe to consider only if it is relative, has
+// no ".." component, no backslashes, no drive/colon, and is not
+// empty. Unsafe entries abort the whole install (never skipped
+// silently: a hostile/corrupt zip must not half-apply).
+static inline bool zip_entry_safe(const char* path) {
+    if (!path || !path[0])
+        return false;
+    if (path[0] == '/' || path[0] == '\\')
+        return false;
+    if (strchr(path, '\\') || strchr(path, ':'))
+        return false;
+    const char* p = path;
+    while (*p) {
+        const char* slash = strchr(p, '/');
+        size_t len = slash ? (size_t)(slash - p) : strlen(p);
+        if (len == 2 && p[0] == '.' && p[1] == '.')
+            return false;
+        if (len == 1 && p[0] == '.')
+            return false;
+        if (!slash)
+            break;
+        p = slash + 1;
+    }
+    return true;
+}
+
+// Where a zip entry lands inside a profile folder, per source kind.
+// Returns true and fills dest_rel (e.g. "kaihen/bin/hen/main") for
+// entries we install; false for entries we skip (licenses, dev
+// files). Caller must check zip_entry_safe first.
+typedef enum {
+    ZIP_KIND_BASE,    // official / SeanHeuc kaiHEN full zip
+    ZIP_KIND_OKAIHEN, // okaihen overlay zip
+    ZIP_KIND_FORK,    // nx2-flow fork hen/ro overlay zip
+} ZipKind;
+
+static inline bool zip_entry_dest(ZipKind kind, const char* entry,
+                                  char* dest_rel, size_t dest_size) {
+    size_t len = strlen(entry);
+    if (len == 0 || entry[len - 1] == '/')
+        return false; // directory entry
+    switch (kind) {
+    case ZIP_KIND_BASE:
+        if (strncmp(entry, "sdcard/kaihen/", 14) == 0)
+            return snprintf(dest_rel, dest_size, "kaihen/%s", entry + 14) <
+                   (int)dest_size;
+        if (strcmp(entry, "sdcard/hbmenu.nro") == 0)
+            return snprintf(dest_rel, dest_size, "hbmenu.nro") <
+                   (int)dest_size;
+        if (strcmp(entry, "bootstrap.bin") == 0)
+            return snprintf(dest_rel, dest_size, "kaihen/bootstrap.bin") <
+                   (int)dest_size;
+        return false; // licenses/, sdcard/switch/ounceshell/, ...
+    case ZIP_KIND_OKAIHEN:
+        if (strcmp(entry, "hen/main") == 0)
+            return snprintf(dest_rel, dest_size, "kaihen/bin/hen/main") <
+                   (int)dest_size;
+        if (strcmp(entry, "ro/main") == 0)
+            return snprintf(dest_rel, dest_size, "kaihen/bin/ro/main") <
+                   (int)dest_size;
+        if (strcmp(entry, "attach/subsdk") == 0)
+            return snprintf(dest_rel, dest_size, "kaihen/bin/attach/subsdk") <
+                   (int)dest_size;
+        if (strcmp(entry, "bootstrap.bin") == 0)
+            return snprintf(dest_rel, dest_size, "kaihen/bootstrap.bin") <
+                   (int)dest_size;
+        return false; // libkaihen/ dev files
+    case ZIP_KIND_FORK:
+        if (strcmp(entry, "sdcard/kaihen/bin/hen/main") == 0 ||
+            strcmp(entry, "sdcard/kaihen/bin/ro/main") == 0)
+            return snprintf(dest_rel, dest_size, "%s", entry + 7) <
+                   (int)dest_size;
+        return false; // README.txt
+    }
+    return false;
+}
+
+// Required files for a profile to be switchable at all.
+static inline bool manifest_has_required(const Manifest* m,
+                                         char* missing, size_t missing_size) {
+    static const char* required[] = {
+        "kaihen/bootstrap.bin",
+        "kaihen/bin/hen/main",
+        "kaihen/bin/ro/main",
+        "kaihen/bin/game/main",
+    };
+    for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); i++) {
+        const ManifestEntry* e = manifest_find(m, required[i]);
+        if (!e || e->size == 0) {
+            if (missing)
+                snprintf(missing, missing_size, "%s", required[i]);
+            return false;
+        }
+    }
+    return true;
+}
+
+// ------------------------------------------------- GitHub release JSON
+//
+// Minimal extractors for the releases/latest response. We only need
+// tag_name, published_at, and per-asset name/size/browser_download_url.
+
+typedef struct {
+    char name[192];
+    unsigned long long size;
+    char url[1024];
+} ReleaseAsset;
+
+// Extract a top-level-ish string field: first "key": "value".
+// (tag_name/published_at appear before assets in the API response.)
+static inline bool json_string_field(const char* json, const char* key,
+                                     char* out, size_t out_size) {
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char* p = strstr(json, pat);
+    if (!p)
+        return false;
+    p += strlen(pat);
+    while (*p == ' ' || *p == ':' || *p == '\t' || *p == '\n' || *p == '\r')
+        p++;
+    if (*p != '"')
+        return false;
+    p++;
+    size_t used = 0;
+    while (*p && *p != '"') {
+        char c = *p;
+        if (c == '\\' && p[1]) {
+            p++;
+            c = *p;
+            if (c == 'n') c = '\n';
+            else if (c == 't') c = '\t';
+            else if (c == 'r') c = '\r';
+        }
+        if (used + 1 < out_size)
+            out[used++] = c;
+        p++;
+    }
+    if (out_size)
+        out[used] = '\0';
+    return *p == '"';
+}
+
+// Collect assets from the "assets": [ ... ] array. Each asset object
+// carries "name", "size", "browser_download_url" (in that order in
+// practice, but we search within the object span either way).
+static inline int json_release_assets(const char* json, ReleaseAsset* assets,
+                                      int max_assets) {
+    const char* p = strstr(json, "\"assets\"");
+    if (!p)
+        return 0;
+    p = strchr(p, '[');
+    if (!p)
+        return 0;
+    p++;
+    int count = 0;
+    while (*p && count < max_assets) {
+        // Skip to next object start or array end.
+        while (*p && *p != '{' && *p != ']')
+            p++;
+        if (*p != '{')
+            break;
+        // Find matching close brace (strings may contain braces;
+        // asset URLs/names do not, but handle quotes anyway).
+        const char* obj = p;
+        int depth = 0;
+        bool in_str = false, esc = false;
+        while (*p) {
+            char c = *p;
+            if (esc)
+                esc = false;
+            else if (c == '\\' && in_str)
+                esc = true;
+            else if (c == '"')
+                in_str = !in_str;
+            else if (!in_str && c == '{')
+                depth++;
+            else if (!in_str && c == '}') {
+                depth--;
+                if (depth == 0) {
+                    p++;
+                    break;
+                }
+            }
+            p++;
+        }
+        size_t obj_len = (size_t)(p - obj);
+        char* buf = (char*)malloc(obj_len + 1);
+        if (!buf)
+            break;
+        memcpy(buf, obj, obj_len);
+        buf[obj_len] = '\0';
+        ReleaseAsset* a = &assets[count];
+        memset(a, 0, sizeof(*a));
+        bool ok = json_string_field(buf, "name", a->name, sizeof(a->name)) &&
+                  json_string_field(buf, "browser_download_url", a->url,
+                                    sizeof(a->url));
+        const char* sp = strstr(buf, "\"size\"");
+        if (sp) {
+            sp = strchr(sp, ':');
+            if (sp)
+                a->size = strtoull(sp + 1, NULL, 10);
+        }
+        free(buf);
+        if (ok)
+            count++;
+    }
+    return count;
+}
+
+// Asset selection per source. tag is the release tag_name.
+//   base:    "kaiHEN-<tag>.zip" exactly
+//   okaihen: "okaihen.zip" exactly
+//   fork:    "kaihen-nx2-fork-*.zip"
+static inline const ReleaseAsset* pick_asset(ZipKind kind, const char* tag,
+                                             const ReleaseAsset* assets,
+                                             int count) {
+    char want[256];
+    for (int i = 0; i < count; i++) {
+        const char* name = assets[i].name;
+        bool match = false;
+        switch (kind) {
+        case ZIP_KIND_BASE:
+            snprintf(want, sizeof(want), "kaiHEN-%s.zip", tag);
+            match = strcmp(name, want) == 0;
+            break;
+        case ZIP_KIND_OKAIHEN:
+            match = strcmp(name, "okaihen.zip") == 0;
+            break;
+        case ZIP_KIND_FORK: {
+            size_t len = strlen(name);
+            match = strncmp(name, "kaihen-nx2-fork-", 16) == 0 && len > 4 &&
+                    strcmp(name + len - 4, ".zip") == 0;
+            break;
+        }
+        }
+        if (match)
+            return &assets[i];
+    }
+    return NULL;
+}
+
+#endif // HEN_SWITCHER_LOGIC_H

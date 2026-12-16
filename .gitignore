@@ -1,0 +1,19 @@
+# Build artifacts (the release .nro is attached to GitHub releases,
+# not committed)
+build/
+*.elf
+*.nacp
+*.map
+*.lst
+hen-switcher.nro
+
+# App icon (binary; regenerate with tools/make_icon.py)
+icon.jpg
+
+# Local toolchain copy, if you keep one next to the Makefile
+toolchain/
+
+# Host test binary
+tests/host_test
+
+.DS_Store

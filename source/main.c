@@ -1,0 +1,2648 @@
+// hen-switcher v0.1.1 - kaiHEN / okaihen profile switcher + plugin
+// manager for Switch 2 (23.0.1, kaiHEN via Civ7 autoloader).
+// Author: Muse feat.Garnet. Prototype for hardware test.
+//
+// Safety contract:
+//  - Writes only under sdmc:/switch/hen-switcher/, plus rename-swap
+//    of sdmc:/kaihen (previous set kept as sdmc:/kaihen.prev-<ts>)
+//    and sdmc:/hbmenu.nro (kept as sdmc:/hbmenu.prev-<ts>.nro).
+//  - Never deletes a profile or a prev backup automatically. The
+//    only deletions are this tool's own temp/stage/download files.
+//  - Switching is refused until the live set exactly matches a
+//    stored profile manifest (snapshot protection), and refused
+//    when staged verification or the free-space check fails.
+//  - Downloads land in a stored profile only, under *-dl ids
+//    distinct from the snapshot slots, so a download can never
+//    displace a snapshot. Live /kaihen is never written by the
+//    download path. Socket/SSL services are
+//    initialized lazily, only when the download screen is used.
+//  - A switch changes files on the SD card only. The running HEN
+//    is unchanged until reboot + Civ7 Load Game re-entry.
+//
+// Verified release layouts (2026-12-16, GitHub API + zip listing):
+//  - ouncebrew/kaihen latest 20261201.1, asset kaiHEN-20261201.1.zip:
+//    sdcard/kaihen/**, sdcard/hbmenu.nro, bootstrap.bin at zip root.
+//  - Doofenshmirtz-Homebrew-Incorporated/okaihen latest
+//    build-4d1a496..., asset okaihen.zip: hen/main, ro/main,
+//    attach/subsdk, bootstrap.bin (overlay; no game/main, no
+//    hbmenu, no plugins/nupvfs) -> built on the official base.
+//  - Olmectron/nx2-flow v0.8.2 asset kaihen-nx2-fork-20261208.1.zip:
+//    sdcard/kaihen/bin/{hen,ro}/main only; its README requires the
+//    SeanHeuc/kaihen 20261208.1 full set as base -> built on that.
+
+#include <switch.h>
+
+#include <arpa/inet.h>
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <limits.h>
+#include <minizip/unzip.h>
+#include <netdb.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "logic.h"
+
+static int g_lang = 0; // 0 = Japanese, 1 = English
+#include "strings.h"
+
+#define APP_VERSION "0.1.1"
+#define BASE_DIR "sdmc:/switch/hen-switcher"
+#define PROFILES_DIR BASE_DIR "/profiles"
+#define CONFIG_PATH BASE_DIR "/config.txt"
+#define LOG_PATH BASE_DIR "/hen-switcher.log"
+#define LIVE_KAIHEN "sdmc:/kaihen"
+#define LIVE_HBMENU "sdmc:/hbmenu.nro"
+#define MAX_REDIRECTS 6
+#define HEADER_MAX 32768
+#define IO_BUF_SIZE (64 * 1024)
+#define MAX_DOWNLOAD_SIZE (128ull * 1024 * 1024)
+#define MAX_API_SIZE (2 * 1024 * 1024)
+
+// ---------------------------------------------------------------- logging
+
+static FILE* g_log;
+static void log_line(const char* fmt, ...) {
+    char buf[1536];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (g_log) {
+        time_t now = time(NULL);
+        struct tm tmv;
+        localtime_r(&now, &tmv);
+        fprintf(g_log, "[%04d-%02d-%02d %02d:%02d:%02d] %s\n",
+                tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
+                tmv.tm_hour, tmv.tm_min, tmv.tm_sec, buf);
+        fflush(g_log);
+    }
+}
+
+#include "gui_part.h"
+
+// ------------------------------------------------------------- fs helpers
+
+static bool path_exists(const char* path) {
+    struct stat st;
+    return stat(path, &st) == 0;
+}
+
+static bool path_is_dir(const char* path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static long long path_size(const char* path) {
+    struct stat st;
+    return stat(path, &st) == 0 ? (long long)st.st_size : -1;
+}
+
+static bool mkdirs(const char* dir) {
+    char copy[512];
+    if (strlen(dir) >= sizeof(copy))
+        return false;
+    strcpy(copy, dir);
+    char* p = strchr(copy, ':');
+    p = p ? p + 1 : copy;
+    if (*p == '/')
+        p++;
+    for (; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(copy, 0777) != 0 && errno != EEXIST)
+                return false;
+            *p = '/';
+        }
+    }
+    return mkdir(copy, 0777) == 0 || errno == EEXIST;
+}
+
+static bool mkdirs_for_file(const char* path) {
+    char copy[512];
+    if (strlen(path) >= sizeof(copy))
+        return false;
+    strcpy(copy, path);
+    char* slash = strrchr(copy, '/');
+    if (!slash)
+        return true;
+    *slash = '\0';
+    return mkdirs(copy);
+}
+
+static void timestamp_str(char* out, size_t out_size) {
+    time_t now = time(NULL);
+    struct tm tmv;
+    localtime_r(&now, &tmv);
+    snprintf(out, out_size, "%04d%02d%02d-%02d%02d%02d", tmv.tm_year + 1900,
+             tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min,
+             tmv.tm_sec);
+}
+
+static void datetime_str(char* out, size_t out_size) {
+    time_t now = time(NULL);
+    struct tm tmv;
+    localtime_r(&now, &tmv);
+    snprintf(out, out_size, "%04d-%02d-%02d %02d:%02d:%02d",
+             tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour,
+             tmv.tm_min, tmv.tm_sec);
+}
+
+// Hash one file (FNV-1a 64). Returns false on read error.
+static bool hash_file(const char* path, uint64_t* hash_out,
+                      unsigned long long* size_out) {
+    FILE* f = fopen(path, "rb");
+    if (!f)
+        return false;
+    static unsigned char buf[IO_BUF_SIZE];
+    uint64_t h = FNV1A64_OFFSET;
+    unsigned long long total = 0;
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+        h = fnv1a64_update(h, buf, n);
+        total += n;
+    }
+    bool ok = ferror(f) == 0;
+    fclose(f);
+    if (!ok)
+        return false;
+    *hash_out = h;
+    *size_out = total;
+    return true;
+}
+
+// Walk root_dir recursively; manifest paths are rel_prefix + relative
+// path (e.g. root "sdmc:/kaihen", prefix "kaihen/").
+static bool walk_manifest(const char* root_dir, const char* rel_prefix,
+                          Manifest* m) {
+    DIR* d = opendir(root_dir);
+    if (!d)
+        return false;
+    struct dirent* e;
+    bool ok = true;
+    while ((e = readdir(d)) != NULL) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+            continue;
+        char full[512], rel[MANIFEST_PATH_MAX];
+        snprintf(full, sizeof(full), "%s/%s", root_dir, e->d_name);
+        if (snprintf(rel, sizeof(rel), "%s%s", rel_prefix, e->d_name) >=
+            (int)sizeof(rel)) {
+            log_line("walk: path too long, skipped: %s", full);
+            ok = false;
+            continue;
+        }
+        struct stat st;
+        if (stat(full, &st) != 0) {
+            log_line("walk: stat failed: %s", full);
+            ok = false;
+            continue;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            char sub_prefix[MANIFEST_PATH_MAX];
+            snprintf(sub_prefix, sizeof(sub_prefix), "%s/", rel);
+            if (!walk_manifest(full, sub_prefix, m))
+                ok = false;
+        } else {
+            uint64_t h;
+            unsigned long long size;
+            if (!hash_file(full, &h, &size)) {
+                log_line("walk: hash failed: %s", full);
+                ok = false;
+                continue;
+            }
+            if (!manifest_add(m, rel, size, h)) {
+                log_line("walk: manifest full/too long at %s", rel);
+                ok = false;
+            }
+        }
+    }
+    closedir(d);
+    return ok;
+}
+
+// Manifest of a set rooted at set_root: set_root/kaihen/** as
+// "kaihen/**" plus set_root/hbmenu.nro if present. For the live set
+// set_root is "sdmc:" (kaihen at sdmc:/kaihen).
+static bool set_manifest(const char* set_root, Manifest* m) {
+    manifest_init(m);
+    char kaihen_dir[512];
+    snprintf(kaihen_dir, sizeof(kaihen_dir), "%s/kaihen", set_root);
+    bool ok = true;
+    if (path_is_dir(kaihen_dir)) {
+        if (!walk_manifest(kaihen_dir, "kaihen/", m))
+            ok = false;
+    }
+    char hbmenu[512];
+    snprintf(hbmenu, sizeof(hbmenu), "%s/hbmenu.nro", set_root);
+    if (path_exists(hbmenu)) {
+        uint64_t h;
+        unsigned long long size;
+        if (hash_file(hbmenu, &h, &size))
+            manifest_add(m, "hbmenu.nro", size, h);
+        else
+            ok = false;
+    }
+    return ok;
+}
+
+// Copy one file, verifying the copy hashes to the same value.
+static bool copy_file_verified(const char* src, const char* dest,
+                               uint64_t expect_hash,
+                               unsigned long long expect_size) {
+    if (!mkdirs_for_file(dest))
+        return false;
+    FILE* in = fopen(src, "rb");
+    if (!in)
+        return false;
+    char tmp[560];
+    snprintf(tmp, sizeof(tmp), "%s.hstmp", dest);
+    FILE* out = fopen(tmp, "wb");
+    if (!out) {
+        fclose(in);
+        return false;
+    }
+    static unsigned char buf[IO_BUF_SIZE];
+    uint64_t h = FNV1A64_OFFSET;
+    unsigned long long total = 0;
+    size_t n;
+    bool ok = true;
+    while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+        h = fnv1a64_update(h, buf, n);
+        total += n;
+        if (fwrite(buf, 1, n, out) != n) {
+            ok = false;
+            break;
+        }
+    }
+    if (ferror(in))
+        ok = false;
+    fclose(in);
+    if (fclose(out) != 0)
+        ok = false;
+    if (ok && (h != expect_hash || total != expect_size)) {
+        log_line("copy verify mismatch: %s (size %llu/%llu)", dest, total,
+                 expect_size);
+        ok = false;
+    }
+    if (!ok) {
+        unlink(tmp);
+        return false;
+    }
+    unlink(dest);
+    if (rename(tmp, dest) != 0) {
+        log_line("copy rename failed: %s -> %s (%s)", tmp, dest,
+                 strerror(errno));
+        unlink(tmp);
+        return false;
+    }
+    return true;
+}
+
+// Copy every file in manifest from src_root to dest_root
+// (manifest paths are relative to both roots). Progress callback
+// receives (files_done, files_total, bytes_done, bytes_total).
+typedef void (*CopyProgressFn)(int files_done, int files_total,
+                               unsigned long long bytes_done,
+                               unsigned long long bytes_total, void* user);
+
+static bool copy_set(const char* src_root, const char* dest_root,
+                     const Manifest* m, CopyProgressFn progress, void* user,
+                     char* err, size_t err_size) {
+    unsigned long long bytes_total = manifest_total_size(m);
+    unsigned long long bytes_done = 0;
+    for (int i = 0; i < m->count; i++) {
+        const ManifestEntry* e = &m->entries[i];
+        char src[512], dest[512];
+        snprintf(src, sizeof(src), "%s/%s", src_root, e->path);
+        snprintf(dest, sizeof(dest), "%s/%s", dest_root, e->path);
+        if (!copy_file_verified(src, dest, e->hash, e->size)) {
+            snprintf(err, err_size, "copy failed: %s", e->path);
+            log_line("copy_set: %s (%s -> %s)", err, src, dest);
+            return false;
+        }
+        bytes_done += e->size;
+        if (progress)
+            progress(i + 1, m->count, bytes_done, bytes_total, user);
+    }
+    return true;
+}
+
+// Recursively delete a directory. ONLY for this tool's own temp /
+// stage / download dirs under BASE_DIR (caller enforces the prefix).
+static bool delete_tree_own_temp(const char* dir) {
+    if (strncmp(dir, BASE_DIR "/", strlen(BASE_DIR) + 1) != 0) {
+        log_line("delete_tree refused (outside %s): %s", BASE_DIR, dir);
+        return false;
+    }
+    DIR* d = opendir(dir);
+    if (!d)
+        return unlink(dir) == 0;
+    struct dirent* e;
+    while ((e = readdir(d)) != NULL) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+            continue;
+        char full[512];
+        snprintf(full, sizeof(full), "%s/%s", dir, e->d_name);
+        struct stat st;
+        if (stat(full, &st) == 0 && S_ISDIR(st.st_mode))
+            delete_tree_own_temp(full);
+        else
+            unlink(full);
+    }
+    closedir(d);
+    return rmdir(dir) == 0;
+}
+
+static bool free_space_bytes(unsigned long long* out) {
+    FsFileSystem* fs = fsdevGetDeviceFileSystem("sdmc");
+    if (!fs)
+        return false;
+    s64 free_bytes = 0;
+    Result rc = fsFsGetFreeSpace(fs, "/", &free_bytes);
+    if (R_FAILED(rc) || free_bytes < 0) {
+        log_line("free space query failed rc=0x%x", rc);
+        return false;
+    }
+    *out = (unsigned long long)free_bytes;
+    return true;
+}
+
+static char* read_whole_file(const char* path, size_t max_size,
+                             size_t* len_out) {
+    FILE* f = fopen(path, "rb");
+    if (!f)
+        return NULL;
+    char* buf = malloc(max_size + 1);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    size_t len = fread(buf, 1, max_size, f);
+    fclose(f);
+    buf[len] = '\0';
+    if (len_out)
+        *len_out = len;
+    return buf;
+}
+
+static bool write_whole_file(const char* path, const char* data, size_t len) {
+    if (!mkdirs_for_file(path))
+        return false;
+    char tmp[560];
+    snprintf(tmp, sizeof(tmp), "%s.hstmp", path);
+    FILE* f = fopen(tmp, "wb");
+    if (!f)
+        return false;
+    bool ok = fwrite(data, 1, len, f) == len;
+    if (fclose(f) != 0)
+        ok = false;
+    if (!ok) {
+        unlink(tmp);
+        return false;
+    }
+    unlink(path);
+    return rename(tmp, path) == 0;
+}
+
+// ----------------------------------------------------------------- config
+
+static void config_load(void) {
+    char* text = read_whole_file(CONFIG_PATH, 4096, NULL);
+    if (text) {
+        if (strstr(text, "lang=en"))
+            g_lang = 1;
+        else if (strstr(text, "lang=ja"))
+            g_lang = 0;
+        free(text);
+        return;
+    }
+    // First run: console language decides.
+    if (R_SUCCEEDED(setInitialize())) {
+        u64 lang_code = 0;
+        if (R_SUCCEEDED(setGetLanguageCode(&lang_code))) {
+            SetLanguage lang;
+            if (R_SUCCEEDED(setMakeLanguage(lang_code, &lang)))
+                g_lang = (lang == SetLanguage_JA) ? 0 : 1;
+        }
+        setExit();
+    }
+}
+
+static void config_save(void) {
+    char buf[128];
+    int n = snprintf(buf, sizeof(buf),
+                     "# hen-switcher config\nlang=%s\n",
+                     g_lang ? "en" : "ja");
+    write_whole_file(CONFIG_PATH, buf, (size_t)n);
+}
+
+// ------------------------------------------------------------------ HTTPS
+// Adapted from gh-updater: system ssl service, peer CA + hostname +
+// date verification, redirect following, chunked + content-length.
+
+typedef struct {
+    char host[256];
+    char path[1536];
+    int port;
+} Url;
+
+static bool parse_url(const char* url, Url* out) {
+    if (strncmp(url, "https://", 8) != 0)
+        return false;
+    const char* host = url + 8;
+    const char* slash = strchr(host, '/');
+    const char* host_end = slash ? slash : host + strlen(host);
+    const char* colon = memchr(host, ':', (size_t)(host_end - host));
+    const char* name_end = colon ? colon : host_end;
+    size_t host_len = (size_t)(name_end - host);
+    if (host_len == 0 || host_len >= sizeof(out->host))
+        return false;
+    memcpy(out->host, host, host_len);
+    out->host[host_len] = '\0';
+    out->port = colon ? atoi(colon + 1) : 443;
+    if (out->port <= 0 || out->port > 65535)
+        return false;
+    snprintf(out->path, sizeof(out->path), "%s", slash ? slash : "/");
+    return true;
+}
+
+// Resolve a possibly-relative redirect Location against the current URL.
+static bool join_url(const char* base, const char* location, char* out, size_t out_size) {
+    if (strncmp(location, "https://", 8) == 0) {
+        return snprintf(out, out_size, "%s", location) < (int)out_size;
+    }
+    Url b;
+    if (!parse_url(base, &b))
+        return false;
+    if (strncmp(location, "//", 2) == 0)
+        return snprintf(out, out_size, "https:%s", location) < (int)out_size;
+    if (location[0] == '/') {
+        if (b.port == 443)
+            return snprintf(out, out_size, "https://%s%s", b.host, location) < (int)out_size;
+        return snprintf(out, out_size, "https://%s:%d%s", b.host, b.port, location) < (int)out_size;
+    }
+    char dir[1536];
+    snprintf(dir, sizeof(dir), "%s", b.path);
+    char* last = strrchr(dir, '/');
+    if (last)
+        last[1] = '\0';
+    else
+        strcpy(dir, "/");
+    if (b.port == 443)
+        return snprintf(out, out_size, "https://%s%s%s", b.host, dir, location) < (int)out_size;
+    return snprintf(out, out_size, "https://%s:%d%s%s", b.host, b.port, dir, location) < (int)out_size;
+}
+
+typedef struct {
+    SslContext context;
+    SslConnection connection;
+    int sock;
+    bool context_open;
+    bool connection_open;
+    // Buffered reader over sslConnectionRead.
+    uint8_t buf[IO_BUF_SIZE];
+    size_t buf_pos;
+    size_t buf_len;
+    bool eof;
+} Tls;
+
+static void tls_close(Tls* tls) {
+    if (tls->connection_open) {
+        sslConnectionClose(&tls->connection);
+        tls->connection_open = false;
+    }
+    if (tls->context_open) {
+        sslContextClose(&tls->context);
+        tls->context_open = false;
+    }
+    if (tls->sock >= 0) {
+        close(tls->sock);
+        tls->sock = -1;
+    }
+}
+
+static bool tls_open(Tls* tls, const Url* url, char* err, size_t err_size) {
+    memset(tls, 0, sizeof(*tls));
+    tls->sock = -1;
+
+    char service[8];
+    snprintf(service, sizeof(service), "%d", url->port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo* addrs = NULL;
+    int gai = getaddrinfo(url->host, service, &hints, &addrs);
+    if (gai != 0) {
+        snprintf(err, err_size, "DNS lookup failed for %s (%s). "
+                 "Check the Wi-Fi connection and DNS settings.",
+                 url->host, gai_strerror(gai));
+        return false;
+    }
+    int last_errno = 0;
+    for (struct addrinfo* a = addrs; a; a = a->ai_next) {
+        int fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (fd < 0) {
+            last_errno = errno;
+            continue;
+        }
+        struct timeval tv = { .tv_sec = 30, .tv_usec = 0 };
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        if (connect(fd, a->ai_addr, a->ai_addrlen) == 0) {
+            tls->sock = fd;
+            break;
+        }
+        last_errno = errno;
+        close(fd);
+    }
+    freeaddrinfo(addrs);
+    if (tls->sock < 0) {
+        snprintf(err, err_size, "Could not connect to %s:%d (%s).",
+                 url->host, url->port, strerror(last_errno));
+        return false;
+    }
+
+    Result rc = sslCreateContext(&tls->context, SslVersion_Auto24);
+    if (R_FAILED(rc)) {
+        snprintf(err, err_size, "sslCreateContext failed (0x%x).", rc);
+        tls_close(tls);
+        return false;
+    }
+    tls->context_open = true;
+    rc = sslContextCreateConnection(&tls->context, &tls->connection);
+    if (R_FAILED(rc)) {
+        snprintf(err, err_size, "sslContextCreateConnection failed (0x%x).", rc);
+        tls_close(tls);
+        return false;
+    }
+    tls->connection_open = true;
+    sslConnectionSetOption(&tls->connection, SslOptionType_DoNotCloseSocket, true);
+    int ssl_fd = socketSslConnectionSetSocketDescriptor(&tls->connection, tls->sock);
+    if (ssl_fd < 0 && errno != ENOENT) {
+        snprintf(err, err_size, "SSL socket setup failed (0x%x).", socketGetLastResult());
+        tls_close(tls);
+        return false;
+    }
+    rc = sslConnectionSetHostName(&tls->connection, url->host, (u32)strlen(url->host) + 1);
+    if (R_FAILED(rc)) {
+        snprintf(err, err_size, "sslConnectionSetHostName failed (0x%x).", rc);
+        tls_close(tls);
+        return false;
+    }
+    rc = sslConnectionSetVerifyOption(&tls->connection,
+                                      SslVerifyOption_PeerCa |
+                                      SslVerifyOption_HostName |
+                                      SslVerifyOption_DateCheck);
+    if (R_FAILED(rc)) {
+        snprintf(err, err_size, "sslConnectionSetVerifyOption failed (0x%x).", rc);
+        tls_close(tls);
+        return false;
+    }
+    rc = sslConnectionDoHandshake(&tls->connection, NULL, NULL, NULL, 0);
+    if (R_FAILED(rc)) {
+        snprintf(err, err_size,
+                 "TLS handshake with %s failed (0x%x). If the console clock "
+                 "is wrong, certificate date checks fail - check the date/time.",
+                 url->host, rc);
+        tls_close(tls);
+        return false;
+    }
+    return true;
+}
+
+// Read up to len bytes. Returns bytes read, 0 on EOF, -1 on error.
+static ssize_t tls_read(Tls* tls, void* out, size_t len) {
+    if (tls->buf_pos >= tls->buf_len) {
+        if (tls->eof)
+            return 0;
+        u32 got = 0;
+        Result rc = sslConnectionRead(&tls->connection, tls->buf,
+                                      sizeof(tls->buf), &got);
+        if (R_FAILED(rc) || got == 0) {
+            tls->eof = true;
+            return R_FAILED(rc) ? -1 : 0;
+        }
+        tls->buf_pos = 0;
+        tls->buf_len = got;
+    }
+    size_t avail = tls->buf_len - tls->buf_pos;
+    if (len > avail)
+        len = avail;
+    memcpy(out, tls->buf + tls->buf_pos, len);
+    tls->buf_pos += len;
+    return (ssize_t)len;
+}
+
+static bool tls_write_all(Tls* tls, const char* data, size_t len) {
+    size_t sent = 0;
+    while (sent < len) {
+        u32 wrote = 0;
+        Result rc = sslConnectionWrite(&tls->connection, data + sent,
+                                       (u32)(len - sent), &wrote);
+        if (R_FAILED(rc) || wrote == 0)
+            return false;
+        sent += wrote;
+    }
+    return true;
+}
+
+typedef struct {
+    int status;
+    long long content_length; // -1 if absent
+    bool chunked;
+    char location[2048];
+} HttpHead;
+
+// Send a GET and read the response head. Body bytes already buffered in
+// tls remain available through tls_read. accept may be NULL for */*.
+static bool http_get_head_ex(Tls* tls, const Url* url, const char* accept,
+                             const char* extra_header,
+                             HttpHead* head, char* err, size_t err_size) {
+    char request[4096];
+    int n = snprintf(request, sizeof(request),
+                     "GET %s HTTP/1.1\r\n"
+                     "Host: %s\r\n"
+                     "User-Agent: %s\r\n"
+                     "Accept: %s\r\n"
+                     "%s"
+                     "Connection: close\r\n"
+                     "\r\n",
+                     url->path, url->host, "hen-switcher/" APP_VERSION " (kaiHEN Switch 2 homebrew)",
+                     accept ? accept : "*/*",
+                     extra_header ? extra_header : "");
+    if (n <= 0 || n >= (int)sizeof(request)) {
+        snprintf(err, err_size, "Request too long.");
+        return false;
+    }
+    if (!tls_write_all(tls, request, (size_t)n)) {
+        snprintf(err, err_size, "Failed to send request to %s.", url->host);
+        return false;
+    }
+
+    static char header[HEADER_MAX];
+    size_t used = 0;
+    // Read until end of headers. Byte-at-a-time through the buffered reader
+    // is fine for a header block.
+    while (used < sizeof(header) - 1) {
+        char c;
+        ssize_t r = tls_read(tls, &c, 1);
+        if (r < 0) {
+            snprintf(err, err_size, "Connection to %s failed while reading the response.", url->host);
+            return false;
+        }
+        if (r == 0)
+            break;
+        header[used++] = c;
+        if (used >= 4 && memcmp(header + used - 4, "\r\n\r\n", 4) == 0)
+            break;
+    }
+    header[used] = '\0';
+    if (used < 4 || memcmp(header + used - 4, "\r\n\r\n", 4) != 0) {
+        snprintf(err, err_size, "Malformed or oversized response from %s.", url->host);
+        return false;
+    }
+
+    memset(head, 0, sizeof(*head));
+    head->content_length = -1;
+    if (sscanf(header, "HTTP/%*d.%*d %d", &head->status) != 1) {
+        snprintf(err, err_size, "Could not parse response from %s.", url->host);
+        return false;
+    }
+    // Scan header lines case-insensitively.
+    for (char* line = header; line; ) {
+        char* next = strstr(line, "\r\n");
+        if (next)
+            *next = '\0';
+        if (strncasecmp(line, "Content-Length:", 15) == 0)
+            head->content_length = strtoll(line + 15, NULL, 10);
+        else if (strncasecmp(line, "Transfer-Encoding:", 18) == 0 &&
+                 strcasestr(line, "chunked"))
+            head->chunked = true;
+        else if (strncasecmp(line, "Location:", 9) == 0) {
+            const char* v = line + 9;
+            while (*v == ' ' || *v == '\t')
+                v++;
+            snprintf(head->location, sizeof(head->location), "%s", v);
+        }
+        line = next ? next + 2 : NULL;
+    }
+    return true;
+}
+
+static bool http_get_head(Tls* tls, const Url* url, const char* accept,
+                          HttpHead* head, char* err, size_t err_size) {
+    return http_get_head_ex(tls, url, accept, NULL, head, err, err_size);
+}
+
+// Body sinks: a file on the SD card, or a capped memory buffer.
+typedef bool (*SinkFn)(void* ctx, const uint8_t* data, size_t len);
+
+static bool file_sink(void* ctx, const uint8_t* data, size_t len) {
+    return fwrite(data, 1, len, (FILE*)ctx) == len;
+}
+
+typedef struct {
+    char* buf;
+    size_t len;
+    size_t cap;
+    size_t max;
+} MemSink;
+
+static bool mem_sink(void* ctx, const uint8_t* data, size_t len) {
+    MemSink* m = (MemSink*)ctx;
+    if (m->len + len > m->max)
+        return false;
+    if (m->len + len + 1 > m->cap) {
+        size_t cap = m->cap ? m->cap : 65536;
+        while (cap < m->len + len + 1)
+            cap *= 2;
+        char* buf = realloc(m->buf, cap);
+        if (!buf)
+            return false;
+        m->buf = buf;
+        m->cap = cap;
+    }
+    memcpy(m->buf + m->len, data, len);
+    m->len += len;
+    m->buf[m->len] = '\0';
+    return true;
+}
+
+// Stream the body to a sink. Returns bytes written, or -1 on error.
+typedef void (*ProgressFn)(unsigned long long done, long long total, void* user);
+
+static long long http_read_body(Tls* tls, const HttpHead* head,
+                                SinkFn sink, void* sink_ctx,
+                                ProgressFn progress, void* user,
+                                char* err, size_t err_size) {
+    static uint8_t buf[IO_BUF_SIZE];
+    unsigned long long done = 0;
+
+    if (head->chunked) {
+        for (;;) {
+            // Chunk size line.
+            char line[64];
+            size_t li = 0;
+            for (;;) {
+                char c;
+                ssize_t r = tls_read(tls, &c, 1);
+                if (r <= 0) {
+                    snprintf(err, err_size, "Connection closed inside chunked body.");
+                    return -1;
+                }
+                if (c == '\n')
+                    break;
+                if (c != '\r' && li < sizeof(line) - 1)
+                    line[li++] = c;
+            }
+            line[li] = '\0';
+            unsigned long long chunk = strtoull(line, NULL, 16);
+            if (chunk == 0) {
+                // Trailer lines until an empty line; ignore contents.
+                int empty = 0;
+                while (!empty) {
+                    li = 0;
+                    for (;;) {
+                        char c;
+                        ssize_t r = tls_read(tls, &c, 1);
+                        if (r <= 0)
+                            return (long long)done;
+                        if (c == '\n')
+                            break;
+                        if (c != '\r')
+                            li++;
+                    }
+                    empty = (li == 0);
+                }
+                break;
+            }
+            unsigned long long left = chunk;
+            while (left > 0) {
+                size_t want = left > sizeof(buf) ? sizeof(buf) : (size_t)left;
+                ssize_t r = tls_read(tls, buf, want);
+                if (r <= 0) {
+                    snprintf(err, err_size, "Connection closed mid-download.");
+                    return -1;
+                }
+                if (sink && !sink(sink_ctx, buf, (size_t)r)) {
+                    snprintf(err, err_size, "Writing the download failed (full card or too large?).");
+                    return -1;
+                }
+                done += (unsigned long long)r;
+                left -= (unsigned long long)r;
+                if (progress)
+                    progress(done, -1, user);
+            }
+            // Trailing CRLF after each chunk.
+            char crlf[2];
+            size_t got = 0;
+            while (got < 2) {
+                ssize_t r = tls_read(tls, crlf + got, 2 - got);
+                if (r <= 0) {
+                    snprintf(err, err_size, "Connection closed mid-download.");
+                    return -1;
+                }
+                got += (size_t)r;
+            }
+        }
+        return (long long)done;
+    }
+
+    unsigned long long left = head->content_length >= 0
+        ? (unsigned long long)head->content_length : ULLONG_MAX;
+    while (left > 0) {
+        size_t want = left > sizeof(buf) ? sizeof(buf) : (size_t)left;
+        ssize_t r = tls_read(tls, buf, want);
+        if (r < 0) {
+            snprintf(err, err_size, "Connection failed mid-download.");
+            return -1;
+        }
+        if (r == 0)
+            break;
+        if (sink && !sink(sink_ctx, buf, (size_t)r)) {
+            snprintf(err, err_size, "Writing the download failed (full card or too large?).");
+            return -1;
+        }
+        done += (unsigned long long)r;
+        if (left != ULLONG_MAX)
+            left -= (unsigned long long)r;
+        if (progress)
+            progress(done, head->content_length, user);
+    }
+    if (head->content_length >= 0 && done != (unsigned long long)head->content_length) {
+        snprintf(err, err_size,
+                 "Download incomplete: got %llu of %lld bytes. Nothing was installed.",
+                 done, head->content_length);
+        return -1;
+    }
+    return (long long)done;
+}
+
+static bool is_redirect(int status) {
+    return status == 301 || status == 302 || status == 303 ||
+           status == 307 || status == 308;
+}
+
+// Shared GET-with-redirects driver. Exactly one of dest_path / final_url /
+// mem must be set:
+//  - dest_path: stream the body to that file.
+//  - final_url: discard the body, return the post-redirect URL.
+//  - mem: collect the body in memory (capped at mem->max).
+// status_out (optional) receives the final HTTP status.
+// Returns bytes downloaded, or -1 on error (err filled).
+static long long https_get_ex(const char* url, const char* accept,
+                              const char* dest_path,
+                              char* final_url, size_t final_url_size,
+                              MemSink* mem,
+                              ProgressFn progress, void* user,
+                              int* status_out,
+                              char* err, size_t err_size) {
+    char current[2048];
+    snprintf(current, sizeof(current), "%s", url);
+    for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+        Url parsed;
+        if (!parse_url(current, &parsed)) {
+            snprintf(err, err_size, "Unsupported URL: %s", current);
+            return -1;
+        }
+        log_line("GET https://%s%s", parsed.host, parsed.path);
+        Tls tls;
+        if (!tls_open(&tls, &parsed, err, err_size))
+            return -1;
+        HttpHead head;
+        if (!http_get_head(&tls, &parsed, accept, &head, err, err_size)) {
+            tls_close(&tls);
+            return -1;
+        }
+        log_line("  -> HTTP %d, content-length %lld%s", head.status,
+                 head.content_length, head.chunked ? " (chunked)" : "");
+        if (status_out)
+            *status_out = head.status;
+        if (is_redirect(head.status) && head.location[0]) {
+            char next[2048];
+            bool ok = join_url(current, head.location, next, sizeof(next));
+            tls_close(&tls);
+            if (!ok) {
+                snprintf(err, err_size, "Bad redirect from %s.", parsed.host);
+                return -1;
+            }
+            snprintf(current, sizeof(current), "%s", next);
+            continue;
+        }
+        if (head.status != 200) {
+            tls_close(&tls);
+            if (head.status == 404)
+                snprintf(err, err_size,
+                         "HTTP 404 from %s. The release file name may have "
+                         "changed; update manually this time.", parsed.host);
+            else if (head.status == 403 || head.status == 429)
+                snprintf(err, err_size,
+                         "HTTP %d from %s (rate limited?). Wait a while and retry.",
+                         head.status, parsed.host);
+            else
+                snprintf(err, err_size, "HTTP %d from %s.", head.status, parsed.host);
+            return -1;
+        }
+        if (final_url) {
+            // Caller only wanted the post-redirect URL; body is discarded.
+            snprintf(final_url, final_url_size, "%s", current);
+            tls_close(&tls);
+            return 0;
+        }
+        if (mem) {
+            long long bytes = http_read_body(&tls, &head, mem_sink, mem,
+                                             progress, user, err, err_size);
+            tls_close(&tls);
+            return bytes;
+        }
+        FILE* dest = fopen(dest_path, "wb");
+        if (!dest) {
+            tls_close(&tls);
+            snprintf(err, err_size, "Could not create %s (%s).",
+                     dest_path, strerror(errno));
+            return -1;
+        }
+        long long bytes = http_read_body(&tls, &head, file_sink, dest,
+                                         progress, user, err, err_size);
+        bool close_ok = fclose(dest) == 0;
+        tls_close(&tls);
+        if (bytes >= 0 && !close_ok) {
+            snprintf(err, err_size, "Writing to the SD card failed (full card?).");
+            return -1;
+        }
+        return bytes;
+    }
+    snprintf(err, err_size, "Too many redirects.");
+    return -1;
+}
+
+
+// --------------------------------------------------------------- profiles
+
+#define MAX_PROFILES 32
+
+typedef struct {
+    char id[64];
+    char dir[512];
+    ProfileMeta meta;
+    bool meta_ok;      // profile.txt parsed
+    bool switchable;   // required files present in manifest
+    char missing[128];
+} Profile;
+
+static Profile g_profiles[MAX_PROFILES];
+static int g_profile_count;
+static Manifest g_current_manifest;
+static bool g_current_ok;      // live set readable
+static int g_current_match;    // profile index matching live set, or -1
+
+static void profiles_scan(void) {
+    g_profile_count = 0;
+    DIR* d = opendir(PROFILES_DIR);
+    if (!d)
+        return;
+    struct dirent* e;
+    while ((e = readdir(d)) != NULL && g_profile_count < MAX_PROFILES) {
+        if (e->d_name[0] == '.')
+            continue; // temp dirs (.tmp-*) and dotfiles
+        char dir[512];
+        snprintf(dir, sizeof(dir), "%s/%s", PROFILES_DIR, e->d_name);
+        if (!path_is_dir(dir))
+            continue;
+        Profile* p = &g_profiles[g_profile_count];
+        memset(p, 0, sizeof(*p));
+        snprintf(p->id, sizeof(p->id), "%s", e->d_name);
+        snprintf(p->dir, sizeof(p->dir), "%s", dir);
+        char meta_path[560];
+        snprintf(meta_path, sizeof(meta_path), "%s/profile.txt", dir);
+        char* text = read_whole_file(meta_path, 256 * 1024, NULL);
+        if (text) {
+            p->meta_ok = profile_meta_parse(text, &p->meta);
+            free(text);
+        }
+        if (!p->meta_ok) {
+            // No (valid) metadata: build a manifest from disk so the
+            // profile is still listed; it becomes switchable only if
+            // the required files are really there. Hashes computed
+            // now become the reference for staged verification.
+            profile_meta_init(&p->meta);
+            snprintf(p->meta.name, sizeof(p->meta.name), "%s", p->id);
+            snprintf(p->meta.id, sizeof(p->meta.id), "%s", p->id);
+            snprintf(p->meta.source, sizeof(p->meta.source), "manual");
+            set_manifest(dir, &p->meta.manifest);
+            p->meta_ok = true;
+            log_line("profile %s: no profile.txt, manifest from disk (%d files)",
+                     p->id, p->meta.manifest.count);
+        }
+        if (!p->meta.name[0])
+            snprintf(p->meta.name, sizeof(p->meta.name), "%s", p->id);
+        p->switchable = manifest_has_required(&p->meta.manifest, p->missing,
+                                              sizeof(p->missing));
+        g_profile_count++;
+    }
+    closedir(d);
+    // Sort by id for a stable list.
+    for (int i = 0; i < g_profile_count; i++)
+        for (int j = i + 1; j < g_profile_count; j++)
+            if (strcmp(g_profiles[j].id, g_profiles[i].id) < 0) {
+                static Profile tmp;
+                tmp = g_profiles[i];
+                g_profiles[i] = g_profiles[j];
+                g_profiles[j] = tmp;
+            }
+}
+
+static void current_rescan(void) {
+    g_current_ok = set_manifest("sdmc:", &g_current_manifest);
+    g_current_match = -1;
+    if (g_current_ok) {
+        for (int i = 0; i < g_profile_count; i++) {
+            if (manifest_equal(&g_current_manifest,
+                               &g_profiles[i].meta.manifest)) {
+                g_current_match = i;
+                break;
+            }
+        }
+    }
+    log_line("current set: %d files, %.1f MB, match=%s",
+             g_current_manifest.count,
+             manifest_total_size(&g_current_manifest) / 1048576.0,
+             g_current_match >= 0 ? g_profiles[g_current_match].id : "(none)");
+}
+
+static void rescan_all(void) {
+    profiles_scan();
+    current_rescan();
+}
+
+// Heuristic guess of the live environment (display only; switching
+// decisions never depend on this).
+typedef enum {
+    GUESS_NONE,
+    GUESS_OKAIHEN_FOLDER,
+    GUESS_OKAIHEN_FLAT,
+    GUESS_UNKNOWN,
+} EnvGuess;
+
+static EnvGuess guess_current_env(void) {
+    if (!path_is_dir(LIVE_KAIHEN))
+        return GUESS_NONE;
+    if (path_exists(LIVE_KAIHEN "/plugins/nupvfs/nupvfs.nso"))
+        return GUESS_OKAIHEN_FOLDER;
+    if (path_exists(LIVE_KAIHEN "/plugins/nupvfs.nso"))
+        return GUESS_OKAIHEN_FLAT;
+    return GUESS_UNKNOWN;
+}
+
+// Write profile.txt for a profile dir from meta (manifest included).
+static bool profile_write_meta(const char* dir, const ProfileMeta* meta) {
+    static char buf[256 * 1024];
+    int n = profile_meta_serialize(meta, buf, sizeof(buf));
+    if (n < 0)
+        return false;
+    char path[560];
+    snprintf(path, sizeof(path), "%s/profile.txt", dir);
+    return write_whole_file(path, buf, (size_t)n);
+}
+
+// Move an existing profile dir aside (never delete). Returns true if
+// the slot is now free.
+static bool profile_move_aside(const char* id) {
+    char dir[512];
+    snprintf(dir, sizeof(dir), "%s/%s", PROFILES_DIR, id);
+    if (!path_exists(dir))
+        return true;
+    char ts[32], aside[512];
+    timestamp_str(ts, sizeof(ts));
+    snprintf(aside, sizeof(aside), "%s/%s.old-%s", PROFILES_DIR, id, ts);
+    if (path_exists(aside))
+        return false;
+    log_line("moving existing profile aside: %s -> %s", dir, aside);
+    return rename(dir, aside) == 0;
+}
+
+// Install a fully-built temp profile dir into profiles/<id>.
+// tmp_dir must be under BASE_DIR. Existing slot is moved aside.
+static bool profile_install_tmp(const char* tmp_dir, const char* id,
+                                char* err, size_t err_size) {
+    if (!profile_id_valid(id)) {
+        snprintf(err, err_size, "invalid profile id: %s", id);
+        return false;
+    }
+    if (!profile_move_aside(id)) {
+        snprintf(err, err_size, "could not move existing profile %s aside",
+                 id);
+        return false;
+    }
+    char dir[512];
+    snprintf(dir, sizeof(dir), "%s/%s", PROFILES_DIR, id);
+    if (rename(tmp_dir, dir) != 0) {
+        snprintf(err, err_size, "rename %s -> %s failed (%s)", tmp_dir, dir,
+                 strerror(errno));
+        return false;
+    }
+    log_line("profile installed: %s", dir);
+    return true;
+}
+
+// Snapshot the live set into profiles/<id>.
+static bool snapshot_current(const char* id, const char* name,
+                             CopyProgressFn progress, void* user,
+                             char* err, size_t err_size) {
+    static Manifest m;
+    if (!set_manifest("sdmc:", &m) || m.count == 0) {
+        snprintf(err, err_size, "live set unreadable or empty");
+        return false;
+    }
+    char missing[128];
+    if (!manifest_has_required(&m, missing, sizeof(missing)))
+        log_line("snapshot: WARNING live set missing %s (saving anyway)",
+                 missing);
+    unsigned long long need = manifest_total_size(&m);
+    unsigned long long free_bytes = 0;
+    if (free_space_bytes(&free_bytes) && free_bytes < need + 16ull * 1048576) {
+        snprintf(err, err_size,
+                 "not enough free space: need %.1f MB, free %.1f MB",
+                 need / 1048576.0, free_bytes / 1048576.0);
+        return false;
+    }
+    char ts[32], tmp_dir[512];
+    timestamp_str(ts, sizeof(ts));
+    snprintf(tmp_dir, sizeof(tmp_dir), "%s/.tmp-snap-%s", BASE_DIR, ts);
+    mkdirs(tmp_dir);
+    log_line("snapshot: live -> %s (%d files, %.1f MB)", tmp_dir, m.count,
+             need / 1048576.0);
+    if (!copy_set("sdmc:", tmp_dir, &m, progress, user, err, err_size)) {
+        delete_tree_own_temp(tmp_dir);
+        return false;
+    }
+    // Verify the copy against the live manifest before installing.
+    static Manifest check;
+    if (!set_manifest(tmp_dir, &check) || !manifest_equal(&m, &check)) {
+        snprintf(err, err_size, "snapshot verification failed");
+        log_line("snapshot: verification failed, discarding %s", tmp_dir);
+        delete_tree_own_temp(tmp_dir);
+        return false;
+    }
+    ProfileMeta meta;
+    profile_meta_init(&meta);
+    snprintf(meta.name, sizeof(meta.name), "%s", name);
+    snprintf(meta.id, sizeof(meta.id), "%s", id);
+    snprintf(meta.base, sizeof(meta.base), "snapshot of live set");
+    datetime_str(meta.created, sizeof(meta.created));
+    snprintf(meta.source, sizeof(meta.source), "snapshot");
+    meta.manifest = m;
+    if (!profile_write_meta(tmp_dir, &meta)) {
+        snprintf(err, err_size, "could not write profile.txt");
+        delete_tree_own_temp(tmp_dir);
+        return false;
+    }
+    if (!profile_install_tmp(tmp_dir, id, err, err_size)) {
+        delete_tree_own_temp(tmp_dir);
+        return false;
+    }
+    log_line("snapshot complete: profiles/%s", id);
+    return true;
+}
+
+// ------------------------------------------------------------ switching
+
+// Execute a swap plan; on failure undo completed steps in reverse.
+// Returns true only if every step succeeded.
+static bool swap_plan_execute(const SwapPlan* plan, char* err,
+                              size_t err_size) {
+    int done = 0;
+    for (int i = 0; i < plan->count; i++) {
+        const SwapStep* s = &plan->steps[i];
+        log_line("swap step %d/%d: %s (%s -> %s)", i + 1, plan->count,
+                 s->label, s->from, s->to);
+        if (path_exists(s->to)) {
+            snprintf(err, err_size, "swap target already exists: %s", s->to);
+            log_line("swap: %s", err);
+            break;
+        }
+        if (rename(s->from, s->to) != 0) {
+            snprintf(err, err_size, "rename failed: %s -> %s (%s)", s->from,
+                     s->to, strerror(errno));
+            log_line("swap: %s", err);
+            break;
+        }
+        done++;
+    }
+    if (done == plan->count)
+        return true;
+    // Roll back.
+    log_line("swap: rolling back %d step(s)", done);
+    for (int i = done - 1; i >= 0; i--) {
+        const SwapStep* s = &plan->steps[i];
+        if (rename(s->to, s->from) != 0)
+            log_line("swap: ROLLBACK FAILED %s -> %s (%s); manual recovery "
+                     "needed (see README)",
+                     s->to, s->from, strerror(errno));
+        else
+            log_line("swap: rolled back %s", s->label);
+    }
+    return false;
+}
+
+// Switch the live set to a stored profile. Caller has already
+// enforced snapshot protection; this re-checks it anyway.
+static bool switch_to_profile(const Profile* p_in, CopyProgressFn progress,
+                              void* user, char* err, size_t err_size) {
+    // Copy first: rescan_all() rewrites g_profiles, which p_in may
+    // point into. Static storage: a Profile carries a full manifest.
+    static Profile prof_copy;
+    prof_copy = *p_in;
+    const Profile* p = &prof_copy;
+    rescan_all();
+    if (g_current_match < 0) {
+        snprintf(err, err_size,
+                 "refused: current set matches no saved profile");
+        log_line("switch: %s", err);
+        return false;
+    }
+    if (!p->switchable) {
+        snprintf(err, err_size, "refused: profile missing %s", p->missing);
+        log_line("switch: %s", err);
+        return false;
+    }
+    unsigned long long need = manifest_total_size(&p->meta.manifest);
+    unsigned long long free_bytes = 0;
+    if (!free_space_bytes(&free_bytes)) {
+        snprintf(err, err_size, "refused: free-space check failed");
+        return false;
+    }
+    if (free_bytes < need + 16ull * 1048576) {
+        snprintf(err, err_size,
+                 "refused: not enough free space (need %.1f MB staged, "
+                 "free %.1f MB)",
+                 need / 1048576.0, free_bytes / 1048576.0);
+        log_line("switch: %s", err);
+        return false;
+    }
+    // Stage + verify.
+    char ts[32], stage_dir[512];
+    timestamp_str(ts, sizeof(ts));
+    snprintf(stage_dir, sizeof(stage_dir), "%s/.stage-%s", BASE_DIR, ts);
+    mkdirs(stage_dir);
+    log_line("switch: staging profile %s -> %s", p->id, stage_dir);
+    if (!copy_set(p->dir, stage_dir, &p->meta.manifest, progress, user, err,
+                  err_size)) {
+        delete_tree_own_temp(stage_dir);
+        return false;
+    }
+    static Manifest staged;
+    if (!set_manifest(stage_dir, &staged) ||
+        !manifest_equal(&p->meta.manifest, &staged)) {
+        snprintf(err, err_size, "staged verification failed; not switching");
+        log_line("switch: %s", err);
+        delete_tree_own_temp(stage_dir);
+        return false;
+    }
+    // Rename-swap.
+    char prev_kaihen[512], prev_hbmenu[512], stage_kaihen[512],
+        stage_hbmenu[512];
+    snprintf(prev_kaihen, sizeof(prev_kaihen), "sdmc:/kaihen.prev-%s", ts);
+    snprintf(prev_hbmenu, sizeof(prev_hbmenu), "sdmc:/hbmenu.prev-%s.nro",
+             ts);
+    snprintf(stage_kaihen, sizeof(stage_kaihen), "%s/kaihen", stage_dir);
+    snprintf(stage_hbmenu, sizeof(stage_hbmenu), "%s/hbmenu.nro", stage_dir);
+    bool stage_has_hbmenu =
+        manifest_find(&p->meta.manifest, "hbmenu.nro") != NULL;
+    SwapPlan plan;
+    if (!swap_plan_build(&plan, LIVE_KAIHEN, prev_kaihen, stage_kaihen,
+                         path_is_dir(LIVE_KAIHEN), LIVE_HBMENU, prev_hbmenu,
+                         stage_hbmenu, path_exists(LIVE_HBMENU),
+                         stage_has_hbmenu)) {
+        snprintf(err, err_size, "could not build swap plan");
+        delete_tree_own_temp(stage_dir);
+        return false;
+    }
+    if (!swap_plan_execute(&plan, err, err_size)) {
+        delete_tree_own_temp(stage_dir);
+        return false;
+    }
+    // Post-swap verification of the live set.
+    static Manifest live;
+    bool live_ok = set_manifest("sdmc:", &live);
+    bool matches = live_ok && manifest_equal(&p->meta.manifest, &live);
+    if (!stage_has_hbmenu) {
+        // hbmenu was kept from the previous set; compare kaihen part
+        // only by checking every profile file is present identically.
+        matches = live_ok;
+        for (int i = 0; matches && i < p->meta.manifest.count; i++) {
+            const ManifestEntry* want = &p->meta.manifest.entries[i];
+            const ManifestEntry* got = manifest_find(&live, want->path);
+            if (!got || got->size != want->size || got->hash != want->hash)
+                matches = false;
+        }
+    }
+    delete_tree_own_temp(stage_dir); // now only empty dirs remain
+    if (!matches) {
+        snprintf(err, err_size,
+                 "post-switch verification FAILED. Previous set kept at "
+                 "%s; restore it from the prev screen or on PC.",
+                 prev_kaihen);
+        log_line("switch: %s", err);
+        return false;
+    }
+    log_line("switch complete: now %s; previous kept at %s", p->id,
+             prev_kaihen);
+    return true;
+}
+
+// ---------------------------------------------------------- prev backups
+
+#define MAX_PREV 32
+typedef struct {
+    char kaihen_dir[512]; // sdmc:/kaihen.prev-<ts>
+    char hbmenu_file[512]; // sdmc:/hbmenu.prev-<ts>.nro or ""
+    char stamp[64];
+} PrevBackup;
+
+static int prev_scan(PrevBackup* out, int max_out) {
+    int count = 0;
+    DIR* d = opendir("sdmc:/");
+    if (!d)
+        return 0;
+    struct dirent* e;
+    while ((e = readdir(d)) != NULL && count < max_out) {
+        if (strncmp(e->d_name, "kaihen.prev-", 12) != 0)
+            continue;
+        char full[512];
+        snprintf(full, sizeof(full), "sdmc:/%s", e->d_name);
+        if (!path_is_dir(full))
+            continue;
+        PrevBackup* b = &out[count];
+        memset(b, 0, sizeof(*b));
+        snprintf(b->kaihen_dir, sizeof(b->kaihen_dir), "%s", full);
+        snprintf(b->stamp, sizeof(b->stamp), "%s", e->d_name + 12);
+        snprintf(b->hbmenu_file, sizeof(b->hbmenu_file),
+                 "sdmc:/hbmenu.prev-%s.nro", b->stamp);
+        if (!path_exists(b->hbmenu_file))
+            b->hbmenu_file[0] = '\0';
+        count++;
+    }
+    closedir(d);
+    // Newest first (stamp sorts lexicographically).
+    for (int i = 0; i < count; i++)
+        for (int j = i + 1; j < count; j++)
+            if (strcmp(out[j].stamp, out[i].stamp) > 0) {
+                PrevBackup tmp = out[i];
+                out[i] = out[j];
+                out[j] = tmp;
+            }
+    return count;
+}
+
+// Restore a prev backup by rename-swap (current becomes new prev).
+static bool restore_prev(const PrevBackup* b, char* err, size_t err_size) {
+    rescan_all();
+    if (g_current_match < 0) {
+        snprintf(err, err_size,
+                 "refused: current set matches no saved profile");
+        log_line("restore prev: %s", err);
+        return false;
+    }
+    // The prev set must look like a kaihen tree.
+    char check[560];
+    snprintf(check, sizeof(check), "%s/bin/hen/main", b->kaihen_dir);
+    if (!path_exists(check)) {
+        snprintf(err, err_size, "prev backup missing bin/hen/main");
+        return false;
+    }
+    char ts[32], new_prev_kaihen[512], new_prev_hbmenu[512];
+    timestamp_str(ts, sizeof(ts));
+    snprintf(new_prev_kaihen, sizeof(new_prev_kaihen),
+             "sdmc:/kaihen.prev-%s", ts);
+    snprintf(new_prev_hbmenu, sizeof(new_prev_hbmenu),
+             "sdmc:/hbmenu.prev-%s.nro", ts);
+    SwapPlan plan;
+    if (!swap_plan_build(&plan, LIVE_KAIHEN, new_prev_kaihen, b->kaihen_dir,
+                         path_is_dir(LIVE_KAIHEN), LIVE_HBMENU,
+                         new_prev_hbmenu, b->hbmenu_file,
+                         path_exists(LIVE_HBMENU), b->hbmenu_file[0] != 0)) {
+        snprintf(err, err_size, "could not build swap plan");
+        return false;
+    }
+    if (!swap_plan_execute(&plan, err, err_size))
+        return false;
+    log_line("restore prev complete: %s live; previous kept at %s",
+             b->kaihen_dir, new_prev_kaihen);
+    return true;
+}
+
+// --------------------------------------------------------------- plugins
+
+#define MAX_PLUGINS 64
+typedef struct {
+    char name[128];
+    PluginLayout layout;
+    bool enabled;
+    char rel[MANIFEST_PATH_MAX]; // path under kaihen/ (file or folder)
+} PluginInfo;
+
+// List plugins under <kaihen_dir>/plugins and plugins-disabled.
+// kaihen_dir is e.g. "sdmc:/kaihen" or "<profile>/kaihen".
+static int plugins_scan(const char* kaihen_dir, PluginInfo* out, int max_out) {
+    int count = 0;
+    static const struct {
+        const char* sub;
+        bool enabled;
+    } roots[] = {{"plugins", true}, {"plugins-disabled", false}};
+    for (size_t r = 0; r < sizeof(roots) / sizeof(roots[0]); r++) {
+        char dir[512];
+        snprintf(dir, sizeof(dir), "%s/%s", kaihen_dir, roots[r].sub);
+        DIR* d = opendir(dir);
+        if (!d)
+            continue;
+        struct dirent* e;
+        while ((e = readdir(d)) != NULL && count < max_out) {
+            if (e->d_name[0] == '.')
+                continue;
+            char full[512];
+            snprintf(full, sizeof(full), "%s/%s", dir, e->d_name);
+            bool is_dir = path_is_dir(full);
+            char inner[256] = "";
+            const char* inner_ptr = NULL;
+            if (is_dir) {
+                // Look for <dirname>.nso inside.
+                DIR* sub = opendir(full);
+                if (sub) {
+                    struct dirent* se;
+                    while ((se = readdir(sub)) != NULL) {
+                        size_t len = strlen(se->d_name);
+                        if (len > 4 &&
+                            strcmp(se->d_name + len - 4, ".nso") == 0) {
+                            snprintf(inner, sizeof(inner), "%s", se->d_name);
+                            inner_ptr = inner;
+                            break;
+                        }
+                    }
+                    closedir(sub);
+                }
+            }
+            PluginInfo* pi = &out[count];
+            memset(pi, 0, sizeof(*pi));
+            pi->layout = plugin_classify(e->d_name, is_dir, inner_ptr,
+                                         pi->name, sizeof(pi->name));
+            pi->enabled = roots[r].enabled;
+            snprintf(pi->rel, sizeof(pi->rel), "%s/%s", roots[r].sub,
+                     e->d_name);
+            count++;
+        }
+        closedir(d);
+    }
+    // Enabled first, then by name.
+    for (int i = 0; i < count; i++)
+        for (int j = i + 1; j < count; j++) {
+            bool swap = false;
+            if (out[j].enabled != out[i].enabled)
+                swap = out[j].enabled;
+            else if (strcmp(out[j].name, out[i].name) < 0)
+                swap = true;
+            if (swap) {
+                PluginInfo tmp = out[i];
+                out[i] = out[j];
+                out[j] = tmp;
+            }
+        }
+    return count;
+}
+
+// Toggle one plugin in the live set by moving it between
+// kaihen/plugins and kaihen/plugins-disabled, layout preserved.
+static bool plugin_toggle(const PluginInfo* pi, char* err, size_t err_size) {
+    if (pi->layout == PLUGIN_OTHER) {
+        snprintf(err, err_size, "unknown layout; not toggling %s", pi->name);
+        return false;
+    }
+    const char* leaf = strrchr(pi->rel, '/');
+    leaf = leaf ? leaf + 1 : pi->rel;
+    char src[512], dest[512];
+    snprintf(src, sizeof(src), "%s/%s", LIVE_KAIHEN, pi->rel);
+    snprintf(dest, sizeof(dest), "%s/%s/%s", LIVE_KAIHEN,
+             pi->enabled ? "plugins-disabled" : "plugins", leaf);
+    if (!path_exists(src)) {
+        snprintf(err, err_size, "plugin vanished: %s", src);
+        return false;
+    }
+    if (path_exists(dest)) {
+        snprintf(err, err_size, "destination already exists: %s", dest);
+        log_line("plugin toggle refused: %s", err);
+        return false;
+    }
+    if (!mkdirs_for_file(dest)) {
+        snprintf(err, err_size, "could not create folder for %s", dest);
+        return false;
+    }
+    if (rename(src, dest) != 0) {
+        snprintf(err, err_size, "rename failed: %s -> %s (%s)", src, dest,
+                 strerror(errno));
+        return false;
+    }
+    log_line("plugin %s: %s -> %s", pi->name, src, dest);
+    return true;
+}
+
+// -------------------------------------------------------------- download
+
+static bool g_net_ready = false;
+static bool net_init(char* err, size_t err_size) {
+    if (g_net_ready)
+        return true;
+    Result rc = socketInitializeDefault();
+    if (R_FAILED(rc)) {
+        snprintf(err, err_size, "socketInitialize failed (0x%x). Wi-Fi?", rc);
+        return false;
+    }
+    rc = sslInitialize(1);
+    if (R_FAILED(rc)) {
+        snprintf(err, err_size, "sslInitialize failed (0x%x).", rc);
+        socketExit();
+        return false;
+    }
+    g_net_ready = true;
+    log_line("network initialized (download screen)");
+    return true;
+}
+
+typedef struct {
+    const char* profile_id;
+    const char* display_name;
+    const char* base_repo;    // full-set zip repo
+    const char* overlay_repo; // NULL for official
+    ZipKind overlay_kind;
+    // Fetched latest info:
+    bool fetched;
+    char base_tag[96];
+    char base_date[32];
+    char overlay_tag[96];
+    char overlay_date[32];
+    ReleaseAsset base_asset;
+    ReleaseAsset overlay_asset;
+    char fetch_err[256];
+} HenSource;
+
+// Download profile ids carry a -dl suffix, distinct from the
+// snapshot slots {okaihen, official, nx2flow}, so downloading can
+// never move aside / replace a snapshot (e.g. the golden okaihen).
+static HenSource g_sources[] = {
+    {"official-dl", "Official kaiHEN (download)", "ouncebrew/kaihen", NULL,
+     ZIP_KIND_BASE},
+    {"okaihen-dl", "okaihen (download)", "ouncebrew/kaihen",
+     "Doofenshmirtz-Homebrew-Incorporated/okaihen", ZIP_KIND_OKAIHEN},
+    {"nx2flow-dl", "nx2-flow modified HEN (download)", "SeanHeuc/kaihen",
+     "Olmectron/nx2-flow", ZIP_KIND_FORK},
+};
+#define SOURCE_COUNT ((int)(sizeof(g_sources) / sizeof(g_sources[0])))
+
+// Fetch releases/latest for one repo and pick the asset for kind.
+static bool fetch_latest(const char* repo, ZipKind kind, char* tag,
+                         size_t tag_size, char* date, size_t date_size,
+                         ReleaseAsset* asset_out, char* err,
+                         size_t err_size) {
+    char url[256];
+    snprintf(url, sizeof(url),
+             "https://api.github.com/repos/%s/releases/latest", repo);
+    MemSink mem = {0};
+    mem.max = MAX_API_SIZE;
+    int status = 0;
+    long long r = https_get_ex(url, "application/vnd.github+json", NULL, NULL,
+                               0, &mem, NULL, NULL, &status, err, err_size);
+    if (r < 0 || !mem.buf) {
+        free(mem.buf);
+        return false;
+    }
+    bool ok = json_string_field(mem.buf, "tag_name", tag, tag_size);
+    json_string_field(mem.buf, "published_at", date, date_size);
+    if (date_size > 10 && strlen(date) > 10)
+        date[10] = '\0'; // keep YYYY-MM-DD
+    static ReleaseAsset assets[32];
+    int n = json_release_assets(mem.buf, assets, 32);
+    const ReleaseAsset* picked = ok ? pick_asset(kind, tag, assets, n) : NULL;
+    if (!picked) {
+        snprintf(err, err_size,
+                 "%s: no matching asset in latest release %s (%d assets)",
+                 repo, tag, n);
+        log_line("download: %s", err);
+        free(mem.buf);
+        return false;
+    }
+    *asset_out = *picked;
+    log_line("download: %s latest=%s asset=%s (%llu bytes)", repo, tag,
+             picked->name, picked->size);
+    free(mem.buf);
+    return true;
+}
+
+static bool source_fetch(HenSource* s) {
+    char err[256] = "";
+    if (!net_init(err, sizeof(err))) {
+        snprintf(s->fetch_err, sizeof(s->fetch_err), "%s", err);
+        return false;
+    }
+    if (!fetch_latest(s->base_repo, ZIP_KIND_BASE, s->base_tag,
+                      sizeof(s->base_tag), s->base_date,
+                      sizeof(s->base_date), &s->base_asset, err,
+                      sizeof(err))) {
+        snprintf(s->fetch_err, sizeof(s->fetch_err), "%s", err);
+        return false;
+    }
+    if (s->overlay_repo &&
+        !fetch_latest(s->overlay_repo, s->overlay_kind, s->overlay_tag,
+                      sizeof(s->overlay_tag), s->overlay_date,
+                      sizeof(s->overlay_date), &s->overlay_asset, err,
+                      sizeof(err))) {
+        snprintf(s->fetch_err, sizeof(s->fetch_err), "%s", err);
+        return false;
+    }
+    s->fetched = true;
+    s->fetch_err[0] = '\0';
+    return true;
+}
+
+// Extract zip entries of the given kind into dest_root (profile temp
+// dir). Unsafe entry paths abort. Unmapped entries are skipped and
+// counted. Each extracted file is size-checked against the zip.
+static bool extract_zip_kind(const char* zip_path, ZipKind kind,
+                             const char* dest_root, int* extracted,
+                             int* skipped, char* err, size_t err_size) {
+    unzFile zip = unzOpen(zip_path);
+    if (!zip) {
+        snprintf(err, err_size, "could not open zip %s", zip_path);
+        return false;
+    }
+    *extracted = 0;
+    *skipped = 0;
+    int rc = unzGoToFirstFile(zip);
+    while (rc == UNZ_OK) {
+        char name[512];
+        unz_file_info info;
+        if (unzGetCurrentFileInfo(zip, &info, name, sizeof(name), NULL, 0,
+                                  NULL, 0) != UNZ_OK) {
+            snprintf(err, err_size, "zip entry info failed");
+            unzClose(zip);
+            return false;
+        }
+        if (!zip_entry_safe(name)) {
+            snprintf(err, err_size, "unsafe zip entry refused: %s", name);
+            log_line("extract: %s", err);
+            unzClose(zip);
+            return false;
+        }
+        char dest_rel[MANIFEST_PATH_MAX];
+        if (!zip_entry_dest(kind, name, dest_rel, sizeof(dest_rel))) {
+            (*skipped)++;
+            rc = unzGoToNextFile(zip);
+            continue;
+        }
+        char dest[512];
+        snprintf(dest, sizeof(dest), "%s/%s", dest_root, dest_rel);
+        if (!mkdirs_for_file(dest) || unzOpenCurrentFile(zip) != UNZ_OK) {
+            snprintf(err, err_size, "could not extract %s", name);
+            unzClose(zip);
+            return false;
+        }
+        char tmp[560];
+        snprintf(tmp, sizeof(tmp), "%s.hstmp", dest);
+        FILE* out = fopen(tmp, "wb");
+        if (!out) {
+            snprintf(err, err_size, "could not create %s", tmp);
+            unzCloseCurrentFile(zip);
+            unzClose(zip);
+            return false;
+        }
+        static unsigned char buf[IO_BUF_SIZE];
+        unsigned long long total = 0;
+        bool ok = true;
+        int n;
+        while ((n = unzReadCurrentFile(zip, buf, sizeof(buf))) > 0) {
+            if (fwrite(buf, 1, (size_t)n, out) != (size_t)n) {
+                ok = false;
+                break;
+            }
+            total += (unsigned long long)n;
+        }
+        if (n < 0)
+            ok = false;
+        if (fclose(out) != 0)
+            ok = false;
+        unzCloseCurrentFile(zip);
+        if (!ok || total != info.uncompressed_size) {
+            snprintf(err, err_size,
+                     "extract size mismatch: %s (%llu/%lu)", name, total,
+                     info.uncompressed_size);
+            log_line("extract: %s", err);
+            unlink(tmp);
+            unzClose(zip);
+            return false;
+        }
+        unlink(dest);
+        if (rename(tmp, dest) != 0) {
+            snprintf(err, err_size, "rename failed for %s", dest);
+            unlink(tmp);
+            unzClose(zip);
+            return false;
+        }
+        log_line("extract: %s -> %s (%llu bytes)", name, dest_rel, total);
+        (*extracted)++;
+        rc = unzGoToNextFile(zip);
+    }
+    unzClose(zip);
+    return true;
+}
+
+typedef struct {
+    const char* label;
+    unsigned long long base_done;
+} DlProgressCtx;
+
+// Download one asset zip to a temp file with progress.
+static bool download_asset(const ReleaseAsset* asset, const char* dest_path,
+                           ProgressFn progress, void* user, char* err,
+                           size_t err_size) {
+    if (asset->size == 0 || asset->size > MAX_DOWNLOAD_SIZE) {
+        snprintf(err, err_size, "asset size out of range: %llu", asset->size);
+        return false;
+    }
+    unsigned long long free_bytes = 0;
+    if (free_space_bytes(&free_bytes) &&
+        free_bytes < asset->size * 2 + 64ull * 1048576) {
+        snprintf(err, err_size, "not enough free space for download");
+        return false;
+    }
+    long long r = https_get_ex(asset->url, NULL, dest_path, NULL, 0, NULL,
+                               progress, user, NULL, err, err_size);
+    if (r < 0)
+        return false;
+    if ((unsigned long long)r != asset->size) {
+        snprintf(err, err_size, "download size mismatch: %lld/%llu", r,
+                 asset->size);
+        unlink(dest_path);
+        return false;
+    }
+    log_line("downloaded %s (%lld bytes)", asset->name, r);
+    return true;
+}
+
+// Full download -> profile install for one source. Never touches
+// the live set. progress is called with byte counts for the GUI.
+static bool download_source_profile(HenSource* s, ProgressFn progress,
+                                    void* user, char* err, size_t err_size) {
+    if (!s->fetched && !source_fetch(s)) {
+        snprintf(err, err_size, "%s", s->fetch_err);
+        return false;
+    }
+    char ts[32], tmp_dir[512], zip_base[512], zip_overlay[512];
+    timestamp_str(ts, sizeof(ts));
+    snprintf(tmp_dir, sizeof(tmp_dir), "%s/.tmp-dl-%s", BASE_DIR, ts);
+    snprintf(zip_base, sizeof(zip_base), "%s/.dl-base-%s.zip", BASE_DIR, ts);
+    snprintf(zip_overlay, sizeof(zip_overlay), "%s/.dl-overlay-%s.zip",
+             BASE_DIR, ts);
+    mkdirs(tmp_dir);
+    bool ok = false;
+    int extracted = 0, skipped = 0;
+    if (!download_asset(&s->base_asset, zip_base, progress, user, err,
+                        err_size))
+        goto done;
+    if (!extract_zip_kind(zip_base, ZIP_KIND_BASE, tmp_dir, &extracted,
+                          &skipped, err, err_size))
+        goto done;
+    log_line("base extracted: %d files, %d skipped", extracted, skipped);
+    if (s->overlay_repo) {
+        if (!download_asset(&s->overlay_asset, zip_overlay, progress, user,
+                            err, err_size))
+            goto done;
+        if (!extract_zip_kind(zip_overlay, s->overlay_kind, tmp_dir,
+                              &extracted, &skipped, err, err_size))
+            goto done;
+        log_line("overlay extracted: %d files, %d skipped", extracted,
+                 skipped);
+    }
+    {
+        static Manifest m;
+        if (!set_manifest(tmp_dir, &m)) {
+            snprintf(err, err_size, "downloaded set unreadable");
+            goto done;
+        }
+        char missing[128];
+        if (!manifest_has_required(&m, missing, sizeof(missing))) {
+            snprintf(err, err_size,
+                     "downloaded set missing required file: %s", missing);
+            log_line("download: %s", err);
+            goto done;
+        }
+        if (!manifest_find(&m, "hbmenu.nro")) {
+            snprintf(err, err_size, "downloaded set missing hbmenu.nro");
+            goto done;
+        }
+        ProfileMeta meta;
+        profile_meta_init(&meta);
+        snprintf(meta.name, sizeof(meta.name), "%s", s->display_name);
+        snprintf(meta.id, sizeof(meta.id), "%s", s->profile_id);
+        if (s->overlay_repo)
+            snprintf(meta.base, sizeof(meta.base), "%s %s + %s %s",
+                     s->base_repo, s->base_tag, s->overlay_repo,
+                     s->overlay_tag);
+        else
+            snprintf(meta.base, sizeof(meta.base), "%s %s", s->base_repo,
+                     s->base_tag);
+        datetime_str(meta.created, sizeof(meta.created));
+        snprintf(meta.source, sizeof(meta.source), "download:github.com/%s",
+                 s->overlay_repo ? s->overlay_repo : s->base_repo);
+        meta.manifest = m;
+        if (!profile_write_meta(tmp_dir, &meta)) {
+            snprintf(err, err_size, "could not write profile.txt");
+            goto done;
+        }
+        if (!profile_install_tmp(tmp_dir, s->profile_id, err, err_size))
+            goto done;
+        ok = true;
+        log_line("download profile complete: profiles/%s (%s)", s->profile_id,
+                 meta.base);
+    }
+done:
+    unlink(zip_base);
+    unlink(zip_overlay);
+    if (!ok)
+        delete_tree_own_temp(tmp_dir);
+    return ok;
+}
+
+// ------------------------------------------------------------------- GUI
+
+static PadState g_pad;
+
+typedef struct {
+    u64 down;
+    bool tapped;
+    int tap_x, tap_y;
+} GuiInput;
+
+static GuiInput gui_poll(void) {
+    GuiInput in = {0};
+    padUpdate(&g_pad);
+    in.down = padGetButtonsDown(&g_pad);
+    static bool touch_active = false;
+    static int touch_x = 0, touch_y = 0;
+    HidTouchScreenState ts;
+    if (hidGetTouchScreenStates(&ts, 1) > 0) {
+        if (ts.count > 0) {
+            if (!touch_active) {
+                touch_active = true;
+                touch_x = (int)ts.touches[0].x;
+                touch_y = (int)ts.touches[0].y;
+            }
+        } else if (touch_active) {
+            touch_active = false;
+            in.tapped = true;
+            in.tap_x = touch_x < 0 ? 0 : touch_x >= GUI_W ? GUI_W - 1 : touch_x;
+            in.tap_y = touch_y < 0 ? 0 : touch_y >= GUI_H ? GUI_H - 1 : touch_y;
+        }
+    }
+    return in;
+}
+
+static bool tap_in(const GuiInput* in, int x, int y, int w, int h) {
+    return in->tapped && in->tap_x >= x && in->tap_x < x + w &&
+           in->tap_y >= y && in->tap_y < y + h;
+}
+
+static void gui_background(void) {
+    gui_fill_rect(0, 0, GUI_W, GUI_H, COL_BG);
+    gui_fill_rect(0, 0, GUI_W, 150, COL_BG2);
+    gui_fill_rect(0, 150, GUI_W, 2, COL_LINE);
+    gui_text(120, 38, 48, COL_TEXT, T(STR_TITLE));
+    char ver[64];
+    snprintf(ver, sizeof(ver), "v%s", APP_VERSION);
+    gui_text(120 + gui_text_width(T(STR_TITLE), 48) + 28, 58, 30, COL_FAINT,
+             ver);
+    gui_text(120, 102, 26, COL_SUB, T(STR_SUBTITLE));
+}
+
+static void gui_footer(const char* hint) {
+    gui_text(120, GUI_H - 64, 26, COL_FAINT, hint);
+}
+
+// One selectable row card. Returns its rect via out params if given.
+static void gui_row(int x, int y, int w, int h, bool selected,
+                    const char* title, const char* sub, const char* badge,
+                    uint32_t badge_color) {
+    gui_round_rect(x, y, w, h, 18, selected ? COL_CARD_HI : COL_CARD);
+    if (selected)
+        gui_round_outline(x, y, w, h, 18, COL_ACCENT2);
+    gui_text_clip(x + 36, y + (sub ? 14 : (h - 34) / 2), 34, COL_TEXT, title,
+                  w - 360);
+    if (sub)
+        gui_text_clip(x + 36, y + 56, 26, COL_SUB, sub, w - 360);
+    if (badge) {
+        int bw = gui_text_width(badge, 26) + 36;
+        gui_badge(x + w - bw - 28, y + (h - 42) / 2, badge, badge_color,
+                  COL_WHITE);
+    }
+}
+
+// Modal message; A/B/tap dismisses.
+static void gui_message(const char* title, const char* body) {
+    for (;;) {
+        if (!appletMainLoop())
+            return;
+        GuiInput in = gui_poll();
+        if (in.down & (HidNpadButton_A | HidNpadButton_B |
+                       HidNpadButton_Plus) ||
+            in.tapped)
+            return;
+        if (!gui_begin())
+            continue;
+        gui_background();
+        int pw = 1320, ph = 560, px = (GUI_W - pw) / 2, py = 300;
+        gui_round_rect(px, py, pw, ph, 26, COL_CARD);
+        gui_round_outline(px, py, pw, ph, 26, COL_LINE);
+        gui_text(px + 56, py + 44, 38, COL_TEXT, title);
+        gui_text_wrap(px + 56, py + 130, 30, COL_SUB, body, pw - 112, 44, 8);
+        gui_hint(px + 56, py + ph - 84, "A", T(STR_OK));
+        gui_end();
+    }
+}
+
+// Modal confirm; returns true on A (or tap on the A hint area).
+static bool gui_confirm(const char* title, const char* body,
+                        const char* yes_label) {
+    for (;;) {
+        if (!appletMainLoop())
+            return false;
+        GuiInput in = gui_poll();
+        if (in.down & HidNpadButton_A)
+            return true;
+        if (in.down & (HidNpadButton_B | HidNpadButton_Plus))
+            return false;
+        if (!gui_begin())
+            continue;
+        gui_background();
+        int pw = 1320, ph = 620, px = (GUI_W - pw) / 2, py = 270;
+        gui_round_rect(px, py, pw, ph, 26, COL_CARD);
+        gui_round_outline(px, py, pw, ph, 26, COL_AMBER);
+        gui_text_wrap(px + 56, py + 44, 38, COL_TEXT, title, pw - 112, 48, 2);
+        gui_text_wrap(px + 56, py + 160, 30, COL_SUB, body, pw - 112, 44, 7);
+        int hx = gui_hint(px + 56, py + ph - 84, "A", yes_label);
+        gui_hint(px + 56 + hx + 40, py + ph - 84, "B", T(STR_CANCEL));
+        gui_end();
+        if (tap_in(&in, px + 56, py + ph - 100, hx, 80))
+            return true;
+        if (in.tapped)
+            return false;
+    }
+}
+
+// Progress screen state, drawn from copy/download callbacks.
+static char g_progress_label[256];
+static void gui_progress_draw(unsigned long long done,
+                              unsigned long long total) {
+    if (!gui_begin())
+        return;
+    gui_background();
+    int pw = 1320, ph = 420, px = (GUI_W - pw) / 2, py = 360;
+    gui_round_rect(px, py, pw, ph, 26, COL_CARD);
+    gui_round_outline(px, py, pw, ph, 26, COL_LINE);
+    gui_text(px + 56, py + 48, 38, COL_TEXT, T(STR_WORKING));
+    gui_text_clip(px + 56, py + 120, 30, COL_SUB, g_progress_label, pw - 112);
+    int bx = px + 56, by = py + 210, bw = pw - 112, bh = 28;
+    gui_round_rect(bx, by, bw, bh, 14, COL_BG2);
+    if (total > 0) {
+        int fill = (int)((long double)done / (long double)total * bw);
+        if (fill > bw)
+            fill = bw;
+        if (fill > 0)
+            gui_round_rect(bx, by, fill, bh, 14, COL_GREEN);
+    }
+    char line[128];
+    snprintf(line, sizeof(line), "%.1f / %.1f MB", done / 1048576.0,
+             total / 1048576.0);
+    gui_text(px + 56, by + 52, 30, COL_SUB, line);
+    gui_end();
+}
+
+static void copy_progress_cb(int files_done, int files_total,
+                             unsigned long long bytes_done,
+                             unsigned long long bytes_total, void* user) {
+    (void)user;
+    snprintf(g_progress_label, sizeof(g_progress_label), "%d / %d %s",
+             files_done, files_total, T(STR_FILES));
+    gui_progress_draw(bytes_done, bytes_total);
+}
+
+static void dl_progress_cb(unsigned long long done, long long total,
+                           void* user) {
+    (void)user;
+    snprintf(g_progress_label, sizeof(g_progress_label), "%s",
+             T(STR_DOWNLOADING));
+    gui_progress_draw(done, total > 0 ? (unsigned long long)total : 0);
+}
+
+// -------------------------------------------------------------- screens
+
+static const char* guess_text(EnvGuess g) {
+    switch (g) {
+    case GUESS_OKAIHEN_FOLDER: return T(STR_GUESS_OKAIHEN_FOLDER);
+    case GUESS_OKAIHEN_FLAT: return T(STR_GUESS_OKAIHEN_FLAT);
+    case GUESS_UNKNOWN: return T(STR_GUESS_UNKNOWN);
+    default: return T(STR_GUESS_NONE);
+    }
+}
+
+// Snapshot slot picker + run. Returns after showing the result.
+static void screen_snapshot(void) {
+    static const char* slots[] = {"okaihen", "official", "nx2flow"};
+    int sel = 0;
+    EnvGuess guess = guess_current_env();
+    if (guess == GUESS_UNKNOWN)
+        sel = 1;
+    for (;;) {
+        if (!appletMainLoop())
+            return;
+        GuiInput in = gui_poll();
+        if (in.down & HidNpadButton_B)
+            return;
+        if (in.down & HidNpadButton_Up)
+            sel = (sel + 2) % 3;
+        if (in.down & HidNpadButton_Down)
+            sel = (sel + 1) % 3;
+        int chosen = -1;
+        if (in.down & HidNpadButton_A)
+            chosen = sel;
+        if (!gui_begin())
+            continue;
+        gui_background();
+        gui_text(120, 190, 38, COL_TEXT, T(STR_SNAPSHOT_PICK_TITLE));
+        gui_text_wrap(120, 248, 28, COL_SUB, T(STR_SNAPSHOT_PICK_BODY), 1680,
+                      40, 3);
+        for (int i = 0; i < 3; i++) {
+            int y = 400 + i * 118;
+            bool exists = false;
+            for (int j = 0; j < g_profile_count; j++)
+                if (strcmp(g_profiles[j].id, slots[i]) == 0)
+                    exists = true;
+            gui_row(120, y, 1680, 100, i == sel, slots[i], NULL,
+                    exists ? T(STR_SNAPSHOT_EXISTS) : NULL, COL_AMBER);
+            if (tap_in(&in, 120, y, 1680, 100))
+                chosen = i;
+        }
+        gui_footer(T(STR_HINT_LIST));
+        gui_end();
+        if (chosen >= 0) {
+            char err[512] = "";
+            char name[128];
+            snprintf(name, sizeof(name), "%s (snapshot)", slots[chosen]);
+            gui_progress_draw(0, 1);
+            bool ok = snapshot_current(slots[chosen], name, copy_progress_cb,
+                                       NULL, err, sizeof(err));
+            rescan_all();
+            if (ok)
+                gui_message(T(STR_SNAPSHOT_PICK_TITLE), T(STR_SNAPSHOT_DONE));
+            else
+                gui_message(T(STR_ERROR_TITLE), err);
+            return;
+        }
+    }
+}
+
+// After a successful switch/restore: reboot offer.
+static void screen_switch_done(void) {
+    int sel = 0;
+    for (;;) {
+        if (!appletMainLoop())
+            return;
+        GuiInput in = gui_poll();
+        if (in.down & (HidNpadButton_Up | HidNpadButton_Down))
+            sel = 1 - sel;
+        if (in.down & HidNpadButton_A) {
+            if (sel == 0) {
+                log_line("reboot requested via appletRequestToReboot");
+                Result rc = appletRequestToReboot();
+                log_line("appletRequestToReboot rc=0x%x", rc);
+                if (R_FAILED(rc))
+                    gui_message(T(STR_ERROR_TITLE),
+                                g_lang ? "Reboot request failed. Power "
+                                         "off/on manually, then Civ7 Load "
+                                         "Game."
+                                       : "再起動の要求に失敗しました。"
+                                         "手動で電源を入れ直して Civ7 の "
+                                         "Load Game から入ってください。");
+            }
+            return;
+        }
+        if (in.down & HidNpadButton_B)
+            return;
+        if (!gui_begin())
+            continue;
+        gui_background();
+        int pw = 1320, ph = 640, px = (GUI_W - pw) / 2, py = 250;
+        gui_round_rect(px, py, pw, ph, 26, COL_CARD);
+        gui_round_outline(px, py, pw, ph, 26, COL_GREEN);
+        gui_text(px + 56, py + 44, 38, COL_GREEN, T(STR_SWITCH_DONE_TITLE));
+        gui_text_wrap(px + 56, py + 120, 30, COL_SUB, T(STR_SWITCH_DONE_BODY),
+                      pw - 112, 44, 6);
+        gui_row(px + 56, py + ph - 230, pw - 112, 84, sel == 0,
+                T(STR_REBOOT_NOW), NULL, NULL, COL_GREEN);
+        gui_row(px + 56, py + ph - 130, pw - 112, 84, sel == 1,
+                T(STR_EXIT_LATER), NULL, NULL, COL_GREEN);
+        gui_end();
+    }
+}
+
+// Read-only plugin list of a profile.
+static void screen_profile_plugins(const Profile* p) {
+    char kaihen_dir[512];
+    snprintf(kaihen_dir, sizeof(kaihen_dir), "%s/kaihen", p->dir);
+    static PluginInfo plugins[MAX_PLUGINS];
+    int count = plugins_scan(kaihen_dir, plugins, MAX_PLUGINS);
+    for (;;) {
+        if (!appletMainLoop())
+            return;
+        GuiInput in = gui_poll();
+        if (in.down & (HidNpadButton_B | HidNpadButton_A) || in.tapped)
+            return;
+        if (!gui_begin())
+            continue;
+        gui_background();
+        char title[256];
+        snprintf(title, sizeof(title), "%s: %s", T(STR_PROFILE_PLUGINS_TITLE),
+                 p->id);
+        gui_text(120, 190, 38, COL_TEXT, title);
+        if (count == 0)
+            gui_text(120, 280, 30, COL_SUB, T(STR_NO_PLUGINS));
+        for (int i = 0; i < count && i < 8; i++) {
+            char sub[320];
+            snprintf(sub, sizeof(sub), "%s  %s",
+                     plugins[i].layout == PLUGIN_FOLDER ? "folder" : "flat",
+                     plugins[i].rel);
+            gui_row(120, 270 + i * 96, 1680, 84, false, plugins[i].name, sub,
+                    plugins[i].enabled ? T(STR_PLUGIN_ON) : T(STR_PLUGIN_OFF),
+                    plugins[i].enabled ? COL_GREEN : COL_FAINT);
+        }
+        gui_footer(T(STR_HINT_BACK));
+        gui_end();
+    }
+}
+
+static void screen_profiles(void) {
+    int sel = 0;
+    for (;;) {
+        if (!appletMainLoop())
+            return;
+        GuiInput in = gui_poll();
+        if (in.down & HidNpadButton_B)
+            return;
+        if (g_profile_count > 0) {
+            if (in.down & HidNpadButton_Up)
+                sel = (sel + g_profile_count - 1) % g_profile_count;
+            if (in.down & HidNpadButton_Down)
+                sel = (sel + 1) % g_profile_count;
+        }
+        int chosen = -1;
+        bool view_plugins = false;
+        if (in.down & HidNpadButton_A)
+            chosen = sel;
+        if (in.down & HidNpadButton_X)
+            view_plugins = true;
+        if (in.down & HidNpadButton_Y) {
+            screen_snapshot();
+            sel = 0;
+            continue;
+        }
+        if (!gui_begin())
+            continue;
+        gui_background();
+        gui_text(120, 190, 38, COL_TEXT, T(STR_PROFILES_TITLE));
+        char hint[256];
+        snprintf(hint, sizeof(hint), "%s   X: %s   Y: %s", T(STR_HINT_LIST),
+                 T(STR_MENU_PLUGINS), T(STR_SNAPSHOT_NOW));
+        if (g_profile_count == 0) {
+            gui_text_wrap(120, 280, 30, COL_AMBER, T(STR_NO_PROFILES), 1680,
+                          44, 3);
+        }
+        for (int i = 0; i < g_profile_count && i < 6; i++) {
+            const Profile* p = &g_profiles[i];
+            char sub[512];
+            snprintf(sub, sizeof(sub), "%s  /  %d %s  %.1f MB  %s: %s",
+                     p->meta.base[0] ? p->meta.base : p->id,
+                     p->meta.manifest.count, T(STR_FILES),
+                     manifest_total_size(&p->meta.manifest) / 1048576.0,
+                     T(STR_CREATED), p->meta.created);
+            const char* badge = NULL;
+            uint32_t badge_color = COL_GREEN;
+            if (i == g_current_match) {
+                badge = T(STR_MATCHES_CURRENT);
+                badge_color = COL_BLUE;
+            } else if (!p->switchable) {
+                badge = T(STR_PROFILE_INCOMPLETE);
+                badge_color = COL_ACCENT;
+            } else {
+                badge = T(STR_PROFILE_SWITCHABLE);
+            }
+            int y = 270 + i * 118;
+            gui_row(120, y, 1680, 102, i == sel, p->meta.name, sub, badge,
+                    badge_color);
+            if (tap_in(&in, 120, y, 1680, 102))
+                chosen = i;
+        }
+        gui_footer(hint);
+        gui_end();
+
+        if (view_plugins && g_profile_count > 0) {
+            screen_profile_plugins(&g_profiles[sel]);
+            continue;
+        }
+        if (chosen >= 0 && g_profile_count > 0) {
+            const Profile* p = &g_profiles[chosen];
+            if (!p->switchable) {
+                char body[512];
+                snprintf(body, sizeof(body), "%s\n(%s)",
+                         T(STR_SWITCH_REFUSED_INCOMPLETE), p->missing);
+                gui_message(T(STR_ERROR_TITLE), body);
+                continue;
+            }
+            if (g_current_match < 0) {
+                gui_message(T(STR_SNAPSHOT_PICK_TITLE),
+                            T(STR_SWITCH_REFUSED_NOSNAP));
+                screen_snapshot();
+                continue;
+            }
+            if (chosen == g_current_match) {
+                gui_message(T(STR_PROFILES_TITLE), T(STR_SNAPSHOT_OK));
+                continue;
+            }
+            char title[256];
+            snprintf(title, sizeof(title), "%s: %s",
+                     T(STR_SWITCH_CONFIRM_TITLE), p->meta.name);
+            if (!gui_confirm(title, T(STR_SWITCH_CONFIRM_BODY),
+                             T(STR_YES_SWITCH)))
+                continue;
+            char err[768] = "";
+            gui_progress_draw(0, 1);
+            bool ok = switch_to_profile(p, copy_progress_cb, NULL, err,
+                                        sizeof(err));
+            rescan_all();
+            if (ok) {
+                screen_switch_done();
+                return;
+            }
+            gui_message(T(STR_ERROR_TITLE), err);
+        }
+    }
+}
+
+static void screen_plugins(void) {
+    int sel = 0;
+    for (;;) {
+        static PluginInfo plugins[MAX_PLUGINS];
+        int count = plugins_scan(LIVE_KAIHEN, plugins, MAX_PLUGINS);
+        if (sel >= count)
+            sel = count > 0 ? count - 1 : 0;
+        if (!appletMainLoop())
+            return;
+        GuiInput in = gui_poll();
+        if (in.down & HidNpadButton_B)
+            return;
+        if (count > 0) {
+            if (in.down & HidNpadButton_Up)
+                sel = (sel + count - 1) % count;
+            if (in.down & HidNpadButton_Down)
+                sel = (sel + 1) % count;
+        }
+        int chosen = -1;
+        if ((in.down & HidNpadButton_A) && count > 0)
+            chosen = sel;
+        if (!gui_begin())
+            continue;
+        gui_background();
+        gui_text(120, 190, 38, COL_TEXT, T(STR_PLUGINS_TITLE));
+        gui_text_wrap(120, 246, 26, COL_AMBER, T(STR_PLUGINS_WARN), 1680, 36,
+                      4);
+        if (count == 0)
+            gui_text(120, 420, 30, COL_SUB, T(STR_NO_PLUGINS));
+        for (int i = 0; i < count && i < 5; i++) {
+            char sub[320];
+            snprintf(sub, sizeof(sub), "%s  kaihen/%s",
+                     plugins[i].layout == PLUGIN_FOLDER
+                         ? "folder"
+                         : plugins[i].layout == PLUGIN_FLAT ? "flat" : "?",
+                     plugins[i].rel);
+            const char* badge = plugins[i].layout == PLUGIN_OTHER
+                                    ? T(STR_PLUGIN_OTHER)
+                                    : plugins[i].enabled ? T(STR_PLUGIN_ON)
+                                                         : T(STR_PLUGIN_OFF);
+            uint32_t color = plugins[i].layout == PLUGIN_OTHER
+                                 ? COL_AMBER
+                                 : plugins[i].enabled ? COL_GREEN : COL_FAINT;
+            int y = 420 + i * 100;
+            gui_row(120, y, 1680, 88, i == sel, plugins[i].name, sub, badge,
+                    color);
+            if (tap_in(&in, 120, y, 1680, 88))
+                chosen = i;
+        }
+        gui_footer(T(STR_HINT_LIST));
+        gui_end();
+        if (chosen >= 0) {
+            char err[512] = "";
+            if (plugin_toggle(&plugins[chosen], err, sizeof(err))) {
+                rescan_all();
+                gui_message(T(STR_PLUGINS_TITLE), T(STR_PLUGIN_TOGGLED));
+            } else {
+                gui_message(T(STR_ERROR_TITLE), err);
+            }
+        }
+    }
+}
+
+static void screen_download(void) {
+    int sel = 0;
+    bool fetched_all = false;
+    for (;;) {
+        if (!appletMainLoop())
+            return;
+        if (!fetched_all) {
+            // Fetch latest info once, showing a progress card.
+            snprintf(g_progress_label, sizeof(g_progress_label), "%s",
+                     T(STR_DOWNLOAD_CHECKING));
+            gui_progress_draw(0, 1);
+            for (int i = 0; i < SOURCE_COUNT; i++)
+                source_fetch(&g_sources[i]);
+            fetched_all = true;
+        }
+        GuiInput in = gui_poll();
+        if (in.down & HidNpadButton_B)
+            return;
+        if (in.down & HidNpadButton_Up)
+            sel = (sel + SOURCE_COUNT - 1) % SOURCE_COUNT;
+        if (in.down & HidNpadButton_Down)
+            sel = (sel + 1) % SOURCE_COUNT;
+        int chosen = -1;
+        if (in.down & HidNpadButton_A)
+            chosen = sel;
+        if (!gui_begin())
+            continue;
+        gui_background();
+        gui_text(120, 190, 38, COL_TEXT, T(STR_DOWNLOAD_TITLE));
+        gui_text_wrap(120, 246, 26, COL_AMBER, T(STR_DOWNLOAD_NOTE), 1680, 36,
+                      3);
+        static const int name_ids[3] = {STR_SRC_OFFICIAL, STR_SRC_OKAIHEN,
+                                        STR_SRC_NX2FLOW};
+        static const int desc_ids[3] = {STR_SRC_OFFICIAL_DESC,
+                                        STR_SRC_OKAIHEN_DESC,
+                                        STR_SRC_NX2FLOW_DESC};
+        for (int i = 0; i < SOURCE_COUNT; i++) {
+            HenSource* s = &g_sources[i];
+            char sub[640];
+            if (s->fetched) {
+                unsigned long long total = s->base_asset.size +
+                                           s->overlay_asset.size;
+                if (s->overlay_repo)
+                    snprintf(sub, sizeof(sub),
+                             "%s / %s %s (%s) + %s (%s) / %.1f MB",
+                             T(desc_ids[i]), T(STR_DOWNLOAD_LATEST),
+                             s->overlay_tag, s->overlay_date, s->base_tag,
+                             s->base_date, total / 1048576.0);
+                else
+                    snprintf(sub, sizeof(sub), "%s / %s %s (%s) / %.1f MB",
+                             T(desc_ids[i]), T(STR_DOWNLOAD_LATEST),
+                             s->base_tag, s->base_date, total / 1048576.0);
+            } else {
+                snprintf(sub, sizeof(sub), "%s / %s", T(desc_ids[i]),
+                         s->fetch_err);
+            }
+            int y = 380 + i * 132;
+            gui_row(120, y, 1680, 116, i == sel, T(name_ids[i]), sub,
+                    s->fetched ? s->profile_id : NULL, COL_BLUE);
+            if (tap_in(&in, 120, y, 1680, 116))
+                chosen = i;
+        }
+        gui_footer(T(STR_HINT_LIST));
+        gui_end();
+        if (chosen >= 0) {
+            HenSource* s = &g_sources[chosen];
+            if (!s->fetched) {
+                gui_message(T(STR_ERROR_TITLE), s->fetch_err);
+                fetched_all = false; // retry fetch next loop
+                continue;
+            }
+            char title[256], body[768];
+            snprintf(title, sizeof(title), "%s: %s", T(STR_DOWNLOAD_TITLE),
+                     T(name_ids[chosen]));
+            snprintf(body, sizeof(body), "%s\n\n%s\n%s %s / %s",
+                     T(STR_DOWNLOAD_CONFIRM_BODY), T(desc_ids[chosen]),
+                     T(STR_DOWNLOAD_LATEST),
+                     s->overlay_repo ? s->overlay_tag : s->base_tag,
+                     s->overlay_repo ? s->overlay_date : s->base_date);
+            if (!gui_confirm(title, body, T(STR_SELECT)))
+                continue;
+            char err[768] = "";
+            gui_progress_draw(0, 1);
+            bool ok = download_source_profile(s, dl_progress_cb, NULL, err,
+                                              sizeof(err));
+            rescan_all();
+            if (ok)
+                gui_message(T(STR_DOWNLOAD_TITLE), T(STR_DOWNLOAD_DONE));
+            else {
+                char msg[1024];
+                snprintf(msg, sizeof(msg), "%s\n%s", T(STR_DOWNLOAD_FAILED),
+                         err);
+                gui_message(T(STR_ERROR_TITLE), msg);
+            }
+        }
+    }
+}
+
+static void screen_prev(void) {
+    int sel = 0;
+    for (;;) {
+        static PrevBackup prevs[MAX_PREV];
+        int count = prev_scan(prevs, MAX_PREV);
+        if (sel >= count)
+            sel = count > 0 ? count - 1 : 0;
+        if (!appletMainLoop())
+            return;
+        GuiInput in = gui_poll();
+        if (in.down & HidNpadButton_B)
+            return;
+        if (count > 0) {
+            if (in.down & HidNpadButton_Up)
+                sel = (sel + count - 1) % count;
+            if (in.down & HidNpadButton_Down)
+                sel = (sel + 1) % count;
+        }
+        int chosen = -1;
+        if ((in.down & HidNpadButton_A) && count > 0)
+            chosen = sel;
+        if (!gui_begin())
+            continue;
+        gui_background();
+        gui_text(120, 190, 38, COL_TEXT, T(STR_PREV_TITLE));
+        if (count == 0)
+            gui_text(120, 280, 30, COL_SUB, T(STR_NO_PREV));
+        for (int i = 0; i < count && i < 6; i++) {
+            char sub[512];
+            snprintf(sub, sizeof(sub), "kaihen.prev-%s%s", prevs[i].stamp,
+                     prevs[i].hbmenu_file[0] ? "  + hbmenu" : "");
+            int y = 270 + i * 118;
+            gui_row(120, y, 1680, 102, i == sel, prevs[i].stamp, sub, NULL,
+                    COL_BLUE);
+            if (tap_in(&in, 120, y, 1680, 102))
+                chosen = i;
+        }
+        gui_footer(T(STR_HINT_LIST));
+        gui_end();
+        if (chosen >= 0) {
+            if (g_current_match < 0) {
+                gui_message(T(STR_SNAPSHOT_PICK_TITLE),
+                            T(STR_SWITCH_REFUSED_NOSNAP));
+                screen_snapshot();
+                continue;
+            }
+            if (!gui_confirm(T(STR_PREV_TITLE),
+                             T(STR_PREV_RESTORE_CONFIRM), T(STR_SELECT)))
+                continue;
+            char err[768] = "";
+            bool ok = restore_prev(&prevs[chosen], err, sizeof(err));
+            rescan_all();
+            if (ok) {
+                screen_switch_done();
+                return;
+            }
+            gui_message(T(STR_ERROR_TITLE), err);
+        }
+    }
+}
+
+static void screen_home(void) {
+    int sel = 0;
+    static const int menu_ids[] = {STR_MENU_PROFILES, STR_MENU_PLUGINS,
+                                   STR_MENU_DOWNLOAD, STR_MENU_PREV,
+                                   STR_SNAPSHOT_NOW, STR_MENU_LANG};
+    const int menu_count = 6;
+    for (;;) {
+        if (!appletMainLoop())
+            return;
+        GuiInput in = gui_poll();
+        if (in.down & HidNpadButton_Plus)
+            return;
+        if (in.down & HidNpadButton_Up)
+            sel = (sel + menu_count - 1) % menu_count;
+        if (in.down & HidNpadButton_Down)
+            sel = (sel + 1) % menu_count;
+        int chosen = -1;
+        if (in.down & HidNpadButton_A)
+            chosen = sel;
+        if (!gui_begin())
+            continue;
+        gui_background();
+        // Current environment card.
+        gui_round_rect(120, 190, 1680, 170, 20, COL_CARD);
+        gui_round_outline(120, 190, 1680, 170, 20, COL_LINE);
+        gui_text(156, 214, 28, COL_FAINT, T(STR_CURRENT));
+        gui_text(156, 252, 38, COL_TEXT, guess_text(guess_current_env()));
+        char detail[512];
+        long long hen_size = path_size(LIVE_KAIHEN "/bin/hen/main");
+        snprintf(detail, sizeof(detail),
+                 "hen/main: %lld bytes / %d %s / %.1f MB / %s", hen_size,
+                 g_current_manifest.count, T(STR_FILES),
+                 manifest_total_size(&g_current_manifest) / 1048576.0,
+                 g_current_match >= 0
+                     ? g_profiles[g_current_match].id
+                     : "-");
+        gui_text(156, 308, 26, COL_SUB, detail);
+        gui_text(120, 386, 28,
+                 g_current_match >= 0 ? COL_GREEN : COL_AMBER,
+                 g_current_match >= 0 ? T(STR_SNAPSHOT_OK)
+                                      : T(STR_SNAPSHOT_MISSING));
+        for (int i = 0; i < menu_count; i++) {
+            int y = 446 + i * 92;
+            const char* badge = NULL;
+            if (i == 0) {
+                static char badge_buf[32];
+                snprintf(badge_buf, sizeof(badge_buf), "%d", g_profile_count);
+                badge = badge_buf;
+            }
+            gui_row(120, y, 1680, 80, i == sel, T(menu_ids[i]), NULL, badge,
+                    COL_BLUE);
+            if (tap_in(&in, 120, y, 1680, 80))
+                chosen = i;
+        }
+        gui_footer(T(STR_HINT_HOME));
+        gui_end();
+        if (chosen >= 0) {
+            switch (chosen) {
+            case 0: screen_profiles(); break;
+            case 1: screen_plugins(); break;
+            case 2: screen_download(); break;
+            case 3: screen_prev(); break;
+            case 4: screen_snapshot(); break;
+            case 5:
+                g_lang = 1 - g_lang;
+                config_save();
+                log_line("language set to %s", g_lang ? "en" : "ja");
+                break;
+            }
+            rescan_all();
+        }
+    }
+}
+
+int main(void) {
+    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+    padInitializeDefault(&g_pad);
+    mkdir("sdmc:/switch", 0777);
+    mkdirs(BASE_DIR);
+    mkdirs(PROFILES_DIR);
+    g_log = fopen(LOG_PATH, "a");
+    log_line("==== hen-switcher %s started ====", APP_VERSION);
+    config_load();
+    log_line("language: %s", g_lang ? "en" : "ja");
+
+    if (!gui_init() || !gui_font_load()) {
+        // Text fallback: explain and wait for exit. (GUI is expected
+        // to work; this path only avoids a black screen.)
+        log_line("GUI init failed");
+        consoleInit(NULL);
+        printf("hen-switcher %s\nGUI init failed. See %s\nPress + to exit.\n",
+               APP_VERSION, LOG_PATH);
+        while (appletMainLoop()) {
+            padUpdate(&g_pad);
+            if (padGetButtonsDown(&g_pad) & HidNpadButton_Plus)
+                break;
+            consoleUpdate(NULL);
+            svcSleepThread(16 * 1000 * 1000);
+        }
+        consoleExit(NULL);
+        if (g_log)
+            fclose(g_log);
+        return 1;
+    }
+
+    rescan_all();
+    log_line("profiles: %d, guess: %s", g_profile_count,
+             guess_text(guess_current_env()));
+    screen_home();
+    log_line("exited");
+    if (g_net_ready) {
+        sslExit();
+        socketExit();
+    }
+    gui_exit();
+    if (g_log)
+        fclose(g_log);
+    return 0;
+}
