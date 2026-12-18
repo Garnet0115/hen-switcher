@@ -1,6 +1,8 @@
-# hen-switcher - Switch 2 (kaiHEN / libounce) homebrew
+# nx2-flow-updater - Switch 2 (kaiHEN / libounce) homebrew
 #
 # Build:  export DEVKITPRO=/opt/devkitpro && make
+# (On the Muse VM, /opt is ephemeral; a persistent toolchain copy lives in
+# toolchain/devkitpro next to this Makefile - point DEVKITPRO there.)
 #
 # This Makefile is self-contained (it only includes switch2_cpu.mk from
 # libounce) because the build environment used for the first build had the
@@ -19,7 +21,7 @@ BUILD		:=	build
 SOURCES		:=	source
 APP_TITLE	:=	HEN Switcher
 APP_AUTHOR	:=	Muse feat.Garnet
-APP_VERSION	:=	0.1.1
+APP_VERSION	:=	0.1.2
 
 DEVKITA64	:=	$(DEVKITPRO)/devkitA64
 PREFIX		:=	$(DEVKITA64)/bin/aarch64-none-elf-

@@ -1,4 +1,4 @@
-// hen-switcher v0.1.1 - kaiHEN / okaihen profile switcher + plugin
+// hen-switcher v0.1.2 - kaiHEN / okaihen profile switcher + plugin
 // manager for Switch 2 (23.0.1, kaiHEN via Civ7 autoloader).
 // Author: Muse feat.Garnet. Prototype for hardware test.
 //
@@ -57,7 +57,7 @@
 static int g_lang = 0; // 0 = Japanese, 1 = English
 #include "strings.h"
 
-#define APP_VERSION "0.1.1"
+#define APP_VERSION "0.1.2"
 #define BASE_DIR "sdmc:/switch/hen-switcher"
 #define PROFILES_DIR BASE_DIR "/profiles"
 #define CONFIG_PATH BASE_DIR "/config.txt"
@@ -1882,6 +1882,323 @@ done:
     return ok;
 }
 
+// ------------------------------------------------------- plugin download
+//
+// Catalog verified 2026-12-18 (GitHub releases + zip listings):
+//  - NerdsMcGee/kaihen-ftpd-plugin v1.1.1 asset
+//    kaihen-ftpd-plugin-v1.1.1.zip: kaihen/plugins/ftpd.nso
+//  - WeWaffles/ouncerpc v0.4.1 asset ouncerpc-v0.4.1.zip:
+//    "SD Card/kaihen/plugins/ouncerpc.nso" (+ PC companion, skipped)
+//  - WeWaffles/kai-menu-music v1.2.0 asset kai-menu-music-v1.2.0.zip:
+//    kaihen/plugins/kai-menu-music.nso (+ selector .nro, skipped)
+//  - seedswap-sig: no standalone asset (SeedSwap v1.11.0 release is
+//    seedswap.nro only; the app places the plugin itself) -> manual
+//  - nupvfs: no standalone asset or source tree -> unavailable
+//  - Ultrahand/libinject: built into okaihen, no standalone plugin
+// Downloads install into a chosen stored profile by default; the
+// live set is an explicit target and then needs a re-snapshot.
+
+typedef enum {
+    PLUGIN_SRC_DOWNLOAD,
+    PLUGIN_SRC_MANUAL,
+    PLUGIN_SRC_UNAVAILABLE,
+} PluginSrcKind;
+
+typedef struct {
+    const char* plugin_name;  // .nso base name, e.g. "ftpd"
+    const char* display_name;
+    int desc_id;
+    PluginSrcKind kind;
+    const char* repo;         // NULL unless downloadable
+    const char* asset_prefix; // release zip name prefix
+    bool fetched;
+    char tag[96];
+    char date[32];
+    ReleaseAsset asset;
+    char fetch_err[256];
+} PluginSource;
+
+static PluginSource g_plugin_sources[] = {
+    {"ftpd", "ftpd", STR_PLUGIN_DESC_FTPD, PLUGIN_SRC_DOWNLOAD,
+     "NerdsMcGee/kaihen-ftpd-plugin", "kaihen-ftpd-plugin-"},
+    {"ouncerpc", "ouncerpc", STR_PLUGIN_DESC_OUNCERPC, PLUGIN_SRC_DOWNLOAD,
+     "WeWaffles/ouncerpc", "ouncerpc-"},
+    {"kai-menu-music", "kai-menu-music", STR_PLUGIN_DESC_MENUMUSIC,
+     PLUGIN_SRC_DOWNLOAD, "WeWaffles/kai-menu-music", "kai-menu-music-"},
+    {"seedswap-sig", "seedswap-sig", STR_PLUGIN_DESC_SEEDSWAP_SIG,
+     PLUGIN_SRC_MANUAL, NULL, NULL},
+    {"nupvfs", "nupvfs", STR_PLUGIN_DESC_NUPVFS, PLUGIN_SRC_UNAVAILABLE,
+     NULL, NULL},
+    {"ultrahand", "Ultrahand / libinject", STR_PLUGIN_DESC_ULTRAHAND,
+     PLUGIN_SRC_UNAVAILABLE, NULL, NULL},
+};
+#define PLUGIN_SOURCE_COUNT \
+    ((int)(sizeof(g_plugin_sources) / sizeof(g_plugin_sources[0])))
+
+static bool plugin_source_fetch(PluginSource* s) {
+    char err[256] = "";
+    if (!net_init(err, sizeof(err))) {
+        snprintf(s->fetch_err, sizeof(s->fetch_err), "%s", err);
+        return false;
+    }
+    char url[256];
+    snprintf(url, sizeof(url),
+             "https://api.github.com/repos/%s/releases/latest", s->repo);
+    MemSink mem = {0};
+    mem.max = MAX_API_SIZE;
+    int status = 0;
+    long long r = https_get_ex(url, "application/vnd.github+json", NULL,
+                               NULL, 0, &mem, NULL, NULL, &status, err,
+                               sizeof(err));
+    if (r < 0 || !mem.buf) {
+        snprintf(s->fetch_err, sizeof(s->fetch_err), "%s", err);
+        free(mem.buf);
+        return false;
+    }
+    bool ok = json_string_field(mem.buf, "tag_name", s->tag, sizeof(s->tag));
+    json_string_field(mem.buf, "published_at", s->date, sizeof(s->date));
+    if (strlen(s->date) > 10)
+        s->date[10] = '\0';
+    static ReleaseAsset assets[32];
+    int n = json_release_assets(mem.buf, assets, 32);
+    const ReleaseAsset* picked =
+        ok ? pick_plugin_asset(s->asset_prefix, assets, n) : NULL;
+    if (!picked) {
+        snprintf(s->fetch_err, sizeof(s->fetch_err),
+                 "%s: no matching asset in latest release %s (%d assets)",
+                 s->repo, s->tag, n);
+        log_line("plugin download: %s", s->fetch_err);
+        free(mem.buf);
+        return false;
+    }
+    s->asset = *picked;
+    s->fetched = true;
+    s->fetch_err[0] = '\0';
+    log_line("plugin download: %s latest=%s asset=%s (%llu bytes)",
+             s->repo, s->tag, picked->name, picked->size);
+    free(mem.buf);
+    return true;
+}
+
+// Extract the single plugin .nso from a downloaded zip to dest_file.
+// Validates entry safety, size and NSO magic before returning.
+static bool extract_plugin_nso(const char* zip_path,
+                               const char* plugin_name,
+                               const char* dest_file, char* err,
+                               size_t err_size) {
+    unzFile zip = unzOpen(zip_path);
+    if (!zip) {
+        snprintf(err, err_size, "could not open zip %s", zip_path);
+        return false;
+    }
+    bool found = false, ok = false;
+    int rc = unzGoToFirstFile(zip);
+    while (rc == UNZ_OK) {
+        char name[512];
+        unz_file_info info;
+        if (unzGetCurrentFileInfo(zip, &info, name, sizeof(name), NULL, 0,
+                                  NULL, 0) != UNZ_OK) {
+            snprintf(err, err_size, "zip entry info failed");
+            break;
+        }
+        if (!zip_entry_safe(name)) {
+            snprintf(err, err_size, "unsafe zip entry refused: %s", name);
+            log_line("plugin extract: %s", err);
+            break;
+        }
+        if (plugin_zip_entry_match(name, plugin_name)) {
+            found = true;
+            if (info.uncompressed_size == 0 ||
+                info.uncompressed_size > 64ul * 1048576) {
+                snprintf(err, err_size, "plugin size out of range: %lu",
+                         info.uncompressed_size);
+                break;
+            }
+            if (unzOpenCurrentFile(zip) != UNZ_OK) {
+                snprintf(err, err_size, "could not extract %s", name);
+                break;
+            }
+            FILE* out = fopen(dest_file, "wb");
+            if (!out) {
+                snprintf(err, err_size, "could not create %s", dest_file);
+                unzCloseCurrentFile(zip);
+                break;
+            }
+            static unsigned char buf[IO_BUF_SIZE];
+            unsigned long long total = 0;
+            unsigned char head[4] = {0};
+            bool wok = true;
+            int n;
+            while ((n = unzReadCurrentFile(zip, buf, sizeof(buf))) > 0) {
+                if (total < 4) {
+                    size_t take = 4 - (size_t)total;
+                    if (take > (size_t)n)
+                        take = (size_t)n;
+                    memcpy(head + total, buf, take);
+                }
+                if (fwrite(buf, 1, (size_t)n, out) != (size_t)n) {
+                    wok = false;
+                    break;
+                }
+                total += (unsigned long long)n;
+            }
+            if (n < 0)
+                wok = false;
+            if (fclose(out) != 0)
+                wok = false;
+            unzCloseCurrentFile(zip);
+            if (!wok || total != info.uncompressed_size) {
+                snprintf(err, err_size,
+                         "extract size mismatch: %s (%llu/%lu)", name,
+                         total, info.uncompressed_size);
+                unlink(dest_file);
+                break;
+            }
+            if (!nso_magic_ok(head, 4)) {
+                snprintf(err, err_size,
+                         "%s is not an NSO (bad magic); refused", name);
+                log_line("plugin extract: %s", err);
+                unlink(dest_file);
+                break;
+            }
+            uint64_t h;
+            unsigned long long size;
+            if (hash_file(dest_file, &h, &size))
+                log_line("plugin extract: %s -> %s (%llu bytes, "
+                         "fnv1a64 %016llx)",
+                         name, dest_file, size, (unsigned long long)h);
+            ok = true;
+            break;
+        }
+        rc = unzGoToNextFile(zip);
+    }
+    unzClose(zip);
+    if (!found && !err[0])
+        snprintf(err, err_size, "no kaihen/plugins/%s.nso in zip",
+                 plugin_name);
+    return ok;
+}
+
+// Layout for a target set: folder form iff an existing plugin in
+// that set already uses it.
+static bool target_layout_folder(const char* kaihen_dir) {
+    static PluginInfo plugins[MAX_PLUGINS];
+    int count = plugins_scan(kaihen_dir, plugins, MAX_PLUGINS);
+    PluginLayout layouts[MAX_PLUGINS];
+    for (int i = 0; i < count; i++)
+        layouts[i] = plugins[i].layout;
+    return plugin_layout_is_folder(layouts, count);
+}
+
+// Move tmp_nso into <set_root>/kaihen/plugins/... honoring layout.
+// An existing plugin of the same name is moved aside, never deleted.
+static bool install_plugin_file(const char* tmp_nso, const char* set_root,
+                                const char* plugin_name, bool folder,
+                                char* err, size_t err_size) {
+    char rel[MANIFEST_PATH_MAX];
+    if (!plugin_install_rel(plugin_name, folder, rel, sizeof(rel))) {
+        snprintf(err, err_size, "plugin path too long: %s", plugin_name);
+        return false;
+    }
+    char dest[512];
+    snprintf(dest, sizeof(dest), "%s/%s", set_root, rel);
+    // Existing same-name plugin, either layout, is moved aside.
+    char ts[32];
+    timestamp_str(ts, sizeof(ts));
+    const char* forms[2];
+    char flat[512], fold[512];
+    snprintf(flat, sizeof(flat), "%s/kaihen/plugins/%s.nso", set_root,
+             plugin_name);
+    snprintf(fold, sizeof(fold), "%s/kaihen/plugins/%s", set_root,
+             plugin_name);
+    forms[0] = flat;
+    forms[1] = fold;
+    for (int i = 0; i < 2; i++) {
+        if (!path_exists(forms[i]))
+            continue;
+        char aside[560];
+        snprintf(aside, sizeof(aside), "%s.old-%s", forms[i], ts);
+        if (path_exists(aside) || rename(forms[i], aside) != 0) {
+            snprintf(err, err_size, "could not move existing %s aside",
+                     forms[i]);
+            return false;
+        }
+        log_line("plugin install: existing moved aside %s -> %s", forms[i],
+                 aside);
+    }
+    if (!mkdirs_for_file(dest)) {
+        snprintf(err, err_size, "could not create folder for %s", dest);
+        return false;
+    }
+    if (rename(tmp_nso, dest) != 0) {
+        snprintf(err, err_size, "rename failed: %s -> %s (%s)", tmp_nso,
+                 dest, strerror(errno));
+        return false;
+    }
+    log_line("plugin installed: %s (%s layout)", dest,
+             folder ? "folder" : "flat");
+    return true;
+}
+
+// After installing into a stored profile, refresh its manifest in
+// profile.txt so snapshot matching and switch verification stay
+// exact.
+static bool profile_refresh_manifest(Profile* p) {
+    static Manifest m;
+    if (!set_manifest(p->dir, &m))
+        return false;
+    p->meta.manifest = m;
+    if (!profile_write_meta(p->dir, &p->meta))
+        return false;
+    log_line("profile %s manifest refreshed (%d files)", p->id, m.count);
+    return true;
+}
+
+// Download one catalog plugin and install it. target == NULL means
+// the live set; otherwise a stored profile. Progress via callback.
+static bool download_plugin(PluginSource* s, Profile* target,
+                            ProgressFn progress, void* user, char* err,
+                            size_t err_size) {
+    if (!s->fetched && !plugin_source_fetch(s)) {
+        snprintf(err, err_size, "%s", s->fetch_err);
+        return false;
+    }
+    char ts[32], zip_path[512], tmp_nso[512];
+    timestamp_str(ts, sizeof(ts));
+    snprintf(zip_path, sizeof(zip_path), "%s/.dl-plugin-%s.zip", BASE_DIR,
+             ts);
+    snprintf(tmp_nso, sizeof(tmp_nso), "%s/.dl-plugin-%s.nso", BASE_DIR,
+             ts);
+    bool ok = false;
+    if (!download_asset(&s->asset, zip_path, progress, user, err, err_size))
+        goto done;
+    if (!extract_plugin_nso(zip_path, s->plugin_name, tmp_nso, err,
+                            err_size))
+        goto done;
+    {
+        const char* set_root = target ? target->dir : "sdmc:";
+        char kaihen_dir[512];
+        snprintf(kaihen_dir, sizeof(kaihen_dir), "%s/kaihen", set_root);
+        bool folder = target_layout_folder(kaihen_dir);
+        if (!install_plugin_file(tmp_nso, set_root, s->plugin_name, folder,
+                                 err, err_size))
+            goto done;
+        if (target && !profile_refresh_manifest(target)) {
+            snprintf(err, err_size,
+                     "plugin installed but profile.txt update failed; "
+                     "re-snapshot before switching");
+            goto done;
+        }
+        log_line("plugin download complete: %s %s -> %s", s->plugin_name,
+                 s->tag, target ? target->id : "(live)");
+        ok = true;
+    }
+done:
+    unlink(zip_path);
+    unlink(tmp_nso);
+    return ok;
+}
+
 // ------------------------------------------------------------------- GUI
 
 static PadState g_pad;
@@ -2466,6 +2783,161 @@ static void screen_download(void) {
     }
 }
 
+// Target picker for a plugin download: stored profiles first
+// (default), live set last. Returns profile index, -2 for live,
+// -1 for cancel.
+static int screen_plugin_target(void) {
+    int total = g_profile_count + 1;
+    int sel = 0;
+    for (;;) {
+        if (!appletMainLoop())
+            return -1;
+        GuiInput in = gui_poll();
+        if (in.down & HidNpadButton_B)
+            return -1;
+        if (in.down & HidNpadButton_Up)
+            sel = (sel + total - 1) % total;
+        if (in.down & HidNpadButton_Down)
+            sel = (sel + 1) % total;
+        int chosen = -1;
+        if (in.down & HidNpadButton_A)
+            chosen = sel;
+        if (!gui_begin())
+            continue;
+        gui_background();
+        gui_text(120, 190, 38, COL_TEXT, T(STR_PLUGIN_TARGET_TITLE));
+        for (int i = 0; i < total && i < 7; i++) {
+            int y = 270 + i * 100;
+            if (i < g_profile_count) {
+                gui_row(120, y, 1680, 88, i == sel,
+                        g_profiles[i].meta.name, g_profiles[i].id,
+                        i == g_current_match ? T(STR_MATCHES_CURRENT)
+                                             : NULL,
+                        COL_BLUE);
+            } else {
+                gui_row(120, y, 1680, 88, i == sel,
+                        T(STR_PLUGIN_TARGET_LIVE), NULL, NULL, COL_AMBER);
+            }
+            if (tap_in(&in, 120, y, 1680, 88))
+                chosen = i;
+        }
+        gui_footer(T(STR_HINT_LIST));
+        gui_end();
+        if (chosen >= 0)
+            return chosen < g_profile_count ? chosen : -2;
+    }
+}
+
+static void screen_plugin_download(void) {
+    int sel = 0;
+    bool fetched_all = false;
+    for (;;) {
+        if (!appletMainLoop())
+            return;
+        if (!fetched_all) {
+            snprintf(g_progress_label, sizeof(g_progress_label), "%s",
+                     T(STR_DOWNLOAD_CHECKING));
+            gui_progress_draw(0, 1);
+            for (int i = 0; i < PLUGIN_SOURCE_COUNT; i++)
+                if (g_plugin_sources[i].kind == PLUGIN_SRC_DOWNLOAD)
+                    plugin_source_fetch(&g_plugin_sources[i]);
+            fetched_all = true;
+        }
+        GuiInput in = gui_poll();
+        if (in.down & HidNpadButton_B)
+            return;
+        if (in.down & HidNpadButton_Up)
+            sel = (sel + PLUGIN_SOURCE_COUNT - 1) % PLUGIN_SOURCE_COUNT;
+        if (in.down & HidNpadButton_Down)
+            sel = (sel + 1) % PLUGIN_SOURCE_COUNT;
+        int chosen = -1;
+        if (in.down & HidNpadButton_A)
+            chosen = sel;
+        if (!gui_begin())
+            continue;
+        gui_background();
+        gui_text(120, 190, 38, COL_TEXT, T(STR_PLUGIN_DL_TITLE));
+        gui_text_wrap(120, 246, 26, COL_AMBER, T(STR_PLUGIN_DL_NOTE), 1680,
+                      36, 3);
+        for (int i = 0; i < PLUGIN_SOURCE_COUNT; i++) {
+            PluginSource* s = &g_plugin_sources[i];
+            char sub[640];
+            const char* badge = NULL;
+            uint32_t badge_color = COL_BLUE;
+            if (s->kind == PLUGIN_SRC_DOWNLOAD && s->fetched) {
+                snprintf(sub, sizeof(sub), "%s / %s %s (%s) / %.1f MB",
+                         T(s->desc_id), T(STR_DOWNLOAD_LATEST), s->tag,
+                         s->date, s->asset.size / 1048576.0);
+                badge = s->tag;
+            } else if (s->kind == PLUGIN_SRC_DOWNLOAD) {
+                snprintf(sub, sizeof(sub), "%s / %s", T(s->desc_id),
+                         s->fetch_err);
+            } else {
+                snprintf(sub, sizeof(sub), "%s", T(s->desc_id));
+                badge = s->kind == PLUGIN_SRC_MANUAL
+                            ? T(STR_PLUGIN_MANUAL)
+                            : T(STR_PLUGIN_UNAVAILABLE);
+                badge_color = COL_AMBER;
+            }
+            int y = 380 + i * 100;
+            gui_row(120, y, 1680, 88, i == sel, s->display_name, sub,
+                    badge, badge_color);
+            if (tap_in(&in, 120, y, 1680, 88))
+                chosen = i;
+        }
+        gui_footer(T(STR_HINT_LIST));
+        gui_end();
+        if (chosen < 0)
+            continue;
+        PluginSource* s = &g_plugin_sources[chosen];
+        if (s->kind != PLUGIN_SRC_DOWNLOAD) {
+            gui_message(s->display_name, T(s->desc_id));
+            continue;
+        }
+        if (!s->fetched) {
+            gui_message(T(STR_ERROR_TITLE), s->fetch_err);
+            fetched_all = false;
+            continue;
+        }
+        int target_idx = screen_plugin_target();
+        if (target_idx == -1)
+            continue;
+        Profile* target = target_idx >= 0 ? &g_profiles[target_idx] : NULL;
+        char title[256], body[900];
+        snprintf(title, sizeof(title), "%s: %s", T(STR_PLUGIN_DL_TITLE),
+                 s->display_name);
+        snprintf(body, sizeof(body), "%s\n\n%s\n%s %s (%s) / %s",
+                 target ? T(STR_PLUGIN_DL_CONFIRM_BODY)
+                        : T(STR_PLUGIN_DL_LIVE_DONE),
+                 T(s->desc_id), T(STR_DOWNLOAD_LATEST), s->tag, s->date,
+                 target ? target->id : "/kaihen");
+        if (!gui_confirm(title, body, T(STR_SELECT)))
+            continue;
+        char err[768] = "";
+        gui_progress_draw(0, 1);
+        bool ok = download_plugin(s, target, dl_progress_cb, NULL, err,
+                                  sizeof(err));
+        rescan_all();
+        if (!ok) {
+            char msg[1024];
+            snprintf(msg, sizeof(msg), "%s\n%s", T(STR_DOWNLOAD_FAILED),
+                     err);
+            gui_message(T(STR_ERROR_TITLE), msg);
+            continue;
+        }
+        if (target) {
+            gui_message(T(STR_PLUGIN_DL_TITLE), T(STR_PLUGIN_DL_DONE));
+        } else {
+            gui_message(T(STR_PLUGIN_DL_TITLE),
+                        T(STR_PLUGIN_DL_LIVE_DONE));
+            if (gui_confirm(T(STR_SNAPSHOT_PICK_TITLE),
+                            T(STR_SNAPSHOT_PICK_BODY), T(STR_SNAPSHOT_NOW)))
+                screen_snapshot();
+            rescan_all();
+        }
+    }
+}
+
 static void screen_prev(void) {
     int sel = 0;
     for (;;) {
@@ -2530,9 +3002,10 @@ static void screen_prev(void) {
 static void screen_home(void) {
     int sel = 0;
     static const int menu_ids[] = {STR_MENU_PROFILES, STR_MENU_PLUGINS,
-                                   STR_MENU_DOWNLOAD, STR_MENU_PREV,
-                                   STR_SNAPSHOT_NOW, STR_MENU_LANG};
-    const int menu_count = 6;
+                                   STR_MENU_DOWNLOAD, STR_MENU_PLUGIN_DL,
+                                   STR_MENU_PREV, STR_SNAPSHOT_NOW,
+                                   STR_MENU_LANG};
+    const int menu_count = 7;
     for (;;) {
         if (!appletMainLoop())
             return;
@@ -2569,16 +3042,16 @@ static void screen_home(void) {
                  g_current_match >= 0 ? T(STR_SNAPSHOT_OK)
                                       : T(STR_SNAPSHOT_MISSING));
         for (int i = 0; i < menu_count; i++) {
-            int y = 446 + i * 92;
+            int y = 440 + i * 86;
             const char* badge = NULL;
             if (i == 0) {
                 static char badge_buf[32];
                 snprintf(badge_buf, sizeof(badge_buf), "%d", g_profile_count);
                 badge = badge_buf;
             }
-            gui_row(120, y, 1680, 80, i == sel, T(menu_ids[i]), NULL, badge,
+            gui_row(120, y, 1680, 76, i == sel, T(menu_ids[i]), NULL, badge,
                     COL_BLUE);
-            if (tap_in(&in, 120, y, 1680, 80))
+            if (tap_in(&in, 120, y, 1680, 76))
                 chosen = i;
         }
         gui_footer(T(STR_HINT_HOME));
@@ -2588,9 +3061,10 @@ static void screen_home(void) {
             case 0: screen_profiles(); break;
             case 1: screen_plugins(); break;
             case 2: screen_download(); break;
-            case 3: screen_prev(); break;
-            case 4: screen_snapshot(); break;
-            case 5:
+            case 3: screen_plugin_download(); break;
+            case 4: screen_prev(); break;
+            case 5: screen_snapshot(); break;
+            case 6:
                 g_lang = 1 - g_lang;
                 config_save();
                 log_line("language set to %s", g_lang ? "en" : "ja");

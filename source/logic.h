@@ -612,4 +612,72 @@ static inline const ReleaseAsset* pick_asset(ZipKind kind, const char* tag,
     return NULL;
 }
 
+// ------------------------------------------------- plugin downloads
+
+// A downloadable plugin asset is a release zip whose name starts
+// with a known prefix (e.g. "kaihen-ftpd-plugin-") and ends ".zip".
+static inline bool plugin_asset_match(const char* asset_name,
+                                      const char* prefix) {
+    size_t plen = strlen(prefix), alen = strlen(asset_name);
+    return alen > plen + 4 && strncmp(asset_name, prefix, plen) == 0 &&
+           strcmp(asset_name + alen - 4, ".zip") == 0;
+}
+
+static inline const ReleaseAsset* pick_plugin_asset(
+    const char* prefix, const ReleaseAsset* assets, int count) {
+    for (int i = 0; i < count; i++)
+        if (plugin_asset_match(assets[i].name, prefix))
+            return &assets[i];
+    return NULL;
+}
+
+// A zip entry is the plugin binary we install iff it is safe and
+// ends with "kaihen/plugins/<plugin_name>.nso" (any leading folder
+// prefix, e.g. "SD Card/", is allowed). Everything else in the zip
+// (companions, licenses, selector .nro) is skipped.
+static inline bool plugin_zip_entry_match(const char* entry,
+                                          const char* plugin_name) {
+    if (!zip_entry_safe(entry))
+        return false;
+    char suffix[MANIFEST_PATH_MAX];
+    if (snprintf(suffix, sizeof(suffix), "kaihen/plugins/%s.nso",
+                 plugin_name) >= (int)sizeof(suffix))
+        return false;
+    size_t elen = strlen(entry), slen = strlen(suffix);
+    if (elen < slen)
+        return false;
+    if (strcmp(entry + elen - slen, suffix) != 0)
+        return false;
+    // The match must start at a path boundary.
+    return elen == slen || entry[elen - slen - 1] == '/';
+}
+
+// NSO magic check on the first bytes of a downloaded plugin.
+static inline bool nso_magic_ok(const unsigned char* buf, size_t len) {
+    return len >= 4 && memcmp(buf, "NSO0", 4) == 0;
+}
+
+// Where a plugin lands inside a set, relative to the set root
+// (manifest-style path). Folder layout is the okaihen v2 form.
+static inline bool plugin_install_rel(const char* plugin_name,
+                                      bool folder_layout, char* out,
+                                      size_t out_size) {
+    int n = folder_layout
+                ? snprintf(out, out_size, "kaihen/plugins/%s/%s.nso",
+                           plugin_name, plugin_name)
+                : snprintf(out, out_size, "kaihen/plugins/%s.nso",
+                           plugin_name);
+    return n >= 0 && n < (int)out_size;
+}
+
+// Decide the layout for a target set from its existing plugins:
+// folder form iff any existing plugin already uses it.
+static inline bool plugin_layout_is_folder(const PluginLayout* layouts,
+                                           int count) {
+    for (int i = 0; i < count; i++)
+        if (layouts[i] == PLUGIN_FOLDER)
+            return true;
+    return false;
+}
+
 #endif // HEN_SWITCHER_LOGIC_H

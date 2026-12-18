@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.1.2 — 2026-12-18
+
+- 日本語フォントの漢字を大幅に拡張（JIS 第一水準 2965 字まで収録）。
+  v0.1.1 では収録漢字が少なく「同じ」「大切」「電源」「改変」等が
+  ひらがな表記になっていたのを、自然な漢字表記に戻した。
+  `tools/check_strings.py` は strings.h だけでなく main.c 等の
+  文字列リテラルも検査するよう強化
+- プラグイン個別ダウンロードを追加。ftpd
+  （NerdsMcGee/kaihen-ftpd-plugin）、ouncerpc（WeWaffles/ouncerpc）、
+  kai-menu-music（WeWaffles/kai-menu-music）を GitHub から取得し、
+  選択したプロファイル（デフォルト）または現在の環境へ配置。
+  フラット／フォルダ形式は対象に合わせて判定し、NSO マジック検証と
+  ハッシュ記録、同名プラグインの退避を行う。プロファイルへ入れた
+  場合は profile.txt のマニフェストも更新する。現在の環境へ
+  入れた場合は切替前の再保存を案内する
+- seedswap-sig（SeedSwap が自身で配置、単体配布なし）、nupvfs
+  （単体配布なし）、Ultrahand / libinject（okaihen 内蔵）は
+  カタログに理由付きで表示のみ
+- .nro サイズは漢字拡張のため約 5.3 MB になった
+
 ## v0.1.1 — 2026-12-16
 
 - ダウンロードした HEN の保存先を `*-dl` プロファイル

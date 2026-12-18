@@ -50,6 +50,21 @@ GitHub into stored profiles — never touching the live set.*
     （fork の README が SeanHeuc 版ベースを要求するため）
   - 同名の `*-dl` プロファイルがある場合は、古い方を
     `profiles/<id>.old-日時` に退避してから保存します（削除しません）
+- **プラグインをダウンロード**: 個別プラグインを GitHub から取得して、
+  選択したプロファイルに入れます（デフォルトは保存済みプロファイル。
+  現在の環境へ直接入れることもできますが、その場合は切替前に
+  再保存が必要です）。同名プラグインは古い方を退避します。
+  対象プロファイルの形式（フラット／フォルダ）に合わせて配置し、
+  NSO マジックとハッシュを検証・記録します
+  - ftpd: NerdsMcGee/kaihen-ftpd-plugin（FTP サーバー）
+  - ouncerpc: WeWaffles/ouncerpc（Discord Rich Presence。
+    PC 側 companion が別途必要です）
+  - kai-menu-music: WeWaffles/kai-menu-music（メニュー音楽。
+    selector と WAV が別途必要です）
+  - seedswap-sig: 単体配布なし。SeedSwap が初回 HOME 追加時に
+    自身で配置します（手動配置扱い）
+  - nupvfs: 単体配布なし。今ある `nupvfs.nso` を保管してください
+  - Ultrahand / libinject: okaihen に内蔵。単体配布はありません
 - **prev バックアップ**: `/kaihen.prev-*` の一覧から直前の環境に
   戻せます（現在の環境は新しい prev として退避されます）
 - **言語**: 日本語 / English 切替

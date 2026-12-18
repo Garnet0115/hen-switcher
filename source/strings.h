@@ -81,6 +81,22 @@ enum StrId {
     STR_CREATED,
     STR_BASE,
     STR_SOURCE,
+    STR_MENU_PLUGIN_DL,
+    STR_PLUGIN_DL_TITLE,
+    STR_PLUGIN_DL_NOTE,
+    STR_PLUGIN_MANUAL,
+    STR_PLUGIN_UNAVAILABLE,
+    STR_PLUGIN_TARGET_TITLE,
+    STR_PLUGIN_TARGET_LIVE,
+    STR_PLUGIN_DL_CONFIRM_BODY,
+    STR_PLUGIN_DL_DONE,
+    STR_PLUGIN_DL_LIVE_DONE,
+    STR_PLUGIN_DESC_FTPD,
+    STR_PLUGIN_DESC_OUNCERPC,
+    STR_PLUGIN_DESC_MENUMUSIC,
+    STR_PLUGIN_DESC_SEEDSWAP_SIG,
+    STR_PLUGIN_DESC_NUPVFS,
+    STR_PLUGIN_DESC_ULTRAHAND,
     STR_COUNT
 };
 
@@ -95,9 +111,9 @@ static const char* const STRINGS_JA[STR_COUNT] = {
     [STR_CURRENT] = "現在の環境",
     [STR_GUESS_OKAIHEN_FOLDER] = "okaihen らしい（フォルダ形式プラグイン）",
     [STR_GUESS_OKAIHEN_FLAT] = "okaihen らしい（nupvfs あり）",
-    [STR_GUESS_UNKNOWN] = "公式 kaiHEN かHEN（かいへん版） か不明",
+    [STR_GUESS_UNKNOWN] = "公式 kaiHEN かHEN（改変版） か不明",
     [STR_GUESS_NONE] = "/kaihen が見つかりません",
-    [STR_SNAPSHOT_OK] = "現在の環境は保存済みプロファイルとおなじです",
+    [STR_SNAPSHOT_OK] = "現在の環境は保存済みプロファイルと同じです",
     [STR_SNAPSHOT_MISSING] = "現在の環境は未保存です。切替の前に保存が必要です",
     [STR_SNAPSHOT_NOW] = "現在の環境を保存する",
     [STR_HINT_HOME] = "上下: 選択  A: 決定  +: 終了",
@@ -112,24 +128,24 @@ static const char* const STRINGS_JA[STR_COUNT] = {
     [STR_NO_PROFILES] = "保存済みプロファイルがありません。\nまず現在の環境を保存してください。",
     [STR_PROFILE_SWITCHABLE] = "切替可能",
     [STR_PROFILE_INCOMPLETE] = "不足ファイルあり（切替不可）",
-    [STR_MATCHES_CURRENT] = "現在とおなじ",
+    [STR_MATCHES_CURRENT] = "現在と同じ",
     [STR_SWITCH_CONFIRM_TITLE] = "このプロファイルに切り替えますか？",
     [STR_SWITCH_CONFIRM_BODY] =
         "現在の /kaihen は kaihen.prev-日時 に退避されます（削除されません）。\n"
         "切替は次回起動から有効です。今動いている HEN は変わりません。\n"
         "切替後は再起動して Civ7 の Load Game から入り直してください。",
     [STR_SWITCH_REFUSED_NOSNAP] =
-        "現在の環境がどのプロファイルともおなじではありません。\n"
-        "たいせつな環境を失わないため、先に現在の環境を保存してください。",
+        "現在の環境がどのプロファイルとも同じではありません。\n"
+        "大切な環境を失わないため、先に現在の環境を保存してください。",
     [STR_SWITCH_REFUSED_INCOMPLETE] =
         "このプロファイルには必須ファイルが不足しています。\n切替はできません。",
     [STR_SNAPSHOT_PICK_TITLE] = "保存先スロット",
     [STR_SNAPSHOT_PICK_BODY] =
         "現在の /kaihen と hbmenu.nro をまるごと保存します。\n"
-        "おなじ名前のスロットがある場合は古い方を退避してから上書きします（削除しません）。",
+        "同じ名前のスロットがある場合は古い方を退避してから上書きします（削除しません）。",
     [STR_SNAPSHOT_EXISTS] = "既存あり（退避して上書き）",
     [STR_SNAPSHOT_DONE] = "保存が完了しました。",
-    [STR_WORKING] = "実行中… でんげんを切らないでください",
+    [STR_WORKING] = "実行中… 電源を切らないでください",
     [STR_SWITCH_DONE_TITLE] = "切替が完了しました",
     [STR_SWITCH_DONE_BODY] =
         "SD カード上のファイルが入れ替わりました。\n"
@@ -142,12 +158,12 @@ static const char* const STRINGS_JA[STR_COUNT] = {
     [STR_PLUGINS_WARN] =
         "A で有効/無効を切替。変更は次回起動から有効です。\n"
         "不明なプラグインや残ったプラグインは起動を止めることがあります。\n"
-        "無効にすると現在の環境が保存済みとおなじでなくなり、切替前に再保存が必要です。",
+        "無効にすると現在の環境が保存済みと同じでなくなり、切替前に再保存が必要です。",
     [STR_NO_PLUGINS] = "プラグインがありません。",
     [STR_PLUGIN_ON] = "有効",
     [STR_PLUGIN_OFF] = "無効",
     [STR_PLUGIN_OTHER] = "不明形式（操作不可）",
-    [STR_PLUGIN_TOGGLED] = "プラグインをうつしました。次回起動から有効です。",
+    [STR_PLUGIN_TOGGLED] = "プラグインを移しました。次回起動から有効です。",
     [STR_PROFILE_PLUGINS_TITLE] = "プロファイル内のプラグイン（見るだけ）",
     [STR_DOWNLOAD_TITLE] = "HEN ダウンロード",
     [STR_DOWNLOAD_NOTE] =
@@ -164,12 +180,12 @@ static const char* const STRINGS_JA[STR_COUNT] = {
     [STR_DOWNLOAD_FAILED] = "ダウンロードに失敗しました。ログを確認してください。",
     [STR_SRC_OFFICIAL] = "公式 kaiHEN（ダウンロード）",
     [STR_SRC_OKAIHEN] = "okaihen（ダウンロード）",
-    [STR_SRC_NX2FLOW] = "nx2-flow HEN かいへん版（ダウンロード）",
+    [STR_SRC_NX2FLOW] = "nx2-flow HEN 改変版（ダウンロード）",
     [STR_SRC_OFFICIAL_DESC] = "ouncebrew/kaihen の完全セット",
     [STR_SRC_OKAIHEN_DESC] =
         "公式ベースに okaihen を重ねたセット（nupvfs は入っていません）",
     [STR_SRC_NX2FLOW_DESC] =
-        "SeanHeuc 版ベースに nx2-flow かいへん hen/ro を重ねたセット",
+        "SeanHeuc 版ベースに nx2-flow 改変 hen/ro を重ねたセット",
     [STR_PREV_TITLE] = "prev バックアップ",
     [STR_NO_PREV] = "prev バックアップがありません。",
     [STR_PREV_RESTORE_CONFIRM] =
@@ -182,6 +198,31 @@ static const char* const STRINGS_JA[STR_COUNT] = {
     [STR_CREATED] = "作成",
     [STR_BASE] = "ベース",
     [STR_SOURCE] = "入手元",
+    [STR_MENU_PLUGIN_DL] = "プラグインをダウンロード",
+    [STR_PLUGIN_DL_TITLE] = "プラグイン ダウンロード",
+    [STR_PLUGIN_DL_NOTE] =
+        "GitHub から取得して、選択したプロファイルに入れます（現在の環境は触りません）。\n"
+        "現在の環境へ直接入れることもできますが、その場合は切替前に再保存が必要です。\n"
+        "オンライン接続が必要です。90DNS 設定のまま接続してください。",
+    [STR_PLUGIN_MANUAL] = "手動配置",
+    [STR_PLUGIN_UNAVAILABLE] = "入手不可",
+    [STR_PLUGIN_TARGET_TITLE] = "保存先を選択",
+    [STR_PLUGIN_TARGET_LIVE] = "現在の環境（/kaihen）に直接入れる",
+    [STR_PLUGIN_DL_CONFIRM_BODY] =
+        "ダウンロードして保存先プロファイルに入れます。\n"
+        "同名プラグインがある場合は古い方を退避します（削除しません）。\n"
+        "反映は、そのプロファイルで起動したときからです。",
+    [STR_PLUGIN_DL_DONE] = "プロファイルに入れました。切替後に再起動すると有効です。",
+    [STR_PLUGIN_DL_LIVE_DONE] =
+        "現在の環境に入れました。次回起動から有効です。\n"
+        "現在の環境は保存済みプロファイルと同じではなくなりました。\n"
+        "切替の前に、現在の環境を保存し直してください。",
+    [STR_PLUGIN_DESC_FTPD] = "FTP サーバープラグイン（NerdsMcGee/kaihen-ftpd-plugin）",
+    [STR_PLUGIN_DESC_OUNCERPC] = "Discord Rich Presence（WeWaffles/ouncerpc、PC 側 companion が別途必要）",
+    [STR_PLUGIN_DESC_MENUMUSIC] = "メニュー音楽（WeWaffles/kai-menu-music、selector と WAV は別途必要）",
+    [STR_PLUGIN_DESC_SEEDSWAP_SIG] = "SeedSwap が初回 HOME 追加時に自身で配置します。単体配布はありません",
+    [STR_PLUGIN_DESC_NUPVFS] = "単体配布がありません。今ある nupvfs.nso を大切に保管してください",
+    [STR_PLUGIN_DESC_ULTRAHAND] = "okaihen に内蔵されています。単体プラグインとしての配布はありません",
 };
 
 static const char* const STRINGS_EN[STR_COUNT] = {
@@ -284,6 +325,31 @@ static const char* const STRINGS_EN[STR_COUNT] = {
     [STR_CREATED] = "created",
     [STR_BASE] = "base",
     [STR_SOURCE] = "source",
+    [STR_MENU_PLUGIN_DL] = "Download plugins",
+    [STR_PLUGIN_DL_TITLE] = "Plugin download",
+    [STR_PLUGIN_DL_NOTE] =
+        "Fetched from GitHub into a profile you choose (live set untouched).\n"
+        "Installing into the live set is possible, but then a re-snapshot\n"
+        "is required before switching. Keep your 90DNS settings as they are.",
+    [STR_PLUGIN_MANUAL] = "manual",
+    [STR_PLUGIN_UNAVAILABLE] = "unavailable",
+    [STR_PLUGIN_TARGET_TITLE] = "Choose target",
+    [STR_PLUGIN_TARGET_LIVE] = "Install into the live set (/kaihen)",
+    [STR_PLUGIN_DL_CONFIRM_BODY] =
+        "Download and install into the target profile.\n"
+        "An existing plugin of the same name is moved aside (never deleted).\n"
+        "It applies when you boot that profile.",
+    [STR_PLUGIN_DL_DONE] = "Installed into the profile. Switch and reboot to use it.",
+    [STR_PLUGIN_DL_LIVE_DONE] =
+        "Installed into the live set. Applies from next boot.\n"
+        "The live set no longer matches a saved profile;\n"
+        "snapshot it again before switching.",
+    [STR_PLUGIN_DESC_FTPD] = "FTP server plugin (NerdsMcGee/kaihen-ftpd-plugin)",
+    [STR_PLUGIN_DESC_OUNCERPC] = "Discord Rich Presence (WeWaffles/ouncerpc; PC companion also needed)",
+    [STR_PLUGIN_DESC_MENUMUSIC] = "Menu music (WeWaffles/kai-menu-music; selector + WAV also needed)",
+    [STR_PLUGIN_DESC_SEEDSWAP_SIG] = "SeedSwap places it itself on first HOME add; no standalone asset",
+    [STR_PLUGIN_DESC_NUPVFS] = "No standalone distribution; keep your existing nupvfs.nso safe",
+    [STR_PLUGIN_DESC_ULTRAHAND] = "Built into okaihen; no standalone plugin distribution",
 };
 
 #define T(id) (g_lang ? STRINGS_EN[id] : STRINGS_JA[id])

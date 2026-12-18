@@ -254,6 +254,49 @@ static void test_json(void) {
           strcmp(picked->name, "kaihen-nx2-fork-20261208.1.zip") == 0);
 }
 
+static void test_plugin_download(void) {
+    CHECK(plugin_asset_match("kaihen-ftpd-plugin-v1.1.1.zip",
+                             "kaihen-ftpd-plugin-"));
+    CHECK(!plugin_asset_match("kaihen-ftpd-plugin-v1.1.1.nro",
+                              "kaihen-ftpd-plugin-"));
+    CHECK(!plugin_asset_match("ouncerpc-v0.4.1.zip",
+                              "kaihen-ftpd-plugin-"));
+    static ReleaseAsset assets[3];
+    memset(assets, 0, sizeof(assets));
+    snprintf(assets[0].name, sizeof(assets[0].name), "ouncerpc-v0.4.1.zip");
+    snprintf(assets[1].name, sizeof(assets[1].name), "README.md");
+    const ReleaseAsset* picked =
+        pick_plugin_asset("ouncerpc-", assets, 2);
+    CHECK(picked && strcmp(picked->name, "ouncerpc-v0.4.1.zip") == 0);
+    CHECK(pick_plugin_asset("kai-menu-music-", assets, 2) == NULL);
+
+    CHECK(plugin_zip_entry_match("kaihen/plugins/ftpd.nso", "ftpd"));
+    CHECK(plugin_zip_entry_match("SD Card/kaihen/plugins/ouncerpc.nso",
+                                 "ouncerpc"));
+    CHECK(!plugin_zip_entry_match("kaihen/plugins/ftpd.nso", "ouncerpc"));
+    CHECK(!plugin_zip_entry_match("xkaihen/plugins/ftpd.nso", "ftpd"));
+    CHECK(!plugin_zip_entry_match("../kaihen/plugins/ftpd.nso", "ftpd"));
+    CHECK(!plugin_zip_entry_match("switch/kai-menu-music-selector/"
+                                  "kai-menu-music-selector.nro",
+                                  "kai-menu-music"));
+
+    CHECK(nso_magic_ok((const unsigned char*)"NSO0rest", 8));
+    CHECK(!nso_magic_ok((const unsigned char*)"NRO0rest", 8));
+    CHECK(!nso_magic_ok((const unsigned char*)"NS", 2));
+
+    char rel[MANIFEST_PATH_MAX];
+    CHECK(plugin_install_rel("ftpd", false, rel, sizeof(rel)) &&
+          strcmp(rel, "kaihen/plugins/ftpd.nso") == 0);
+    CHECK(plugin_install_rel("ftpd", true, rel, sizeof(rel)) &&
+          strcmp(rel, "kaihen/plugins/ftpd/ftpd.nso") == 0);
+
+    PluginLayout flat[] = {PLUGIN_FLAT, PLUGIN_OTHER};
+    PluginLayout fold[] = {PLUGIN_FLAT, PLUGIN_FOLDER};
+    CHECK(!plugin_layout_is_folder(flat, 2));
+    CHECK(plugin_layout_is_folder(fold, 2));
+    CHECK(!plugin_layout_is_folder(flat, 0));
+}
+
 int main(void) {
     test_hash();
     test_manifest();
@@ -263,6 +306,7 @@ int main(void) {
     test_zip();
     test_required();
     test_json();
+    test_plugin_download();
     if (failures) {
         printf("%d failure(s)\n", failures);
         return 1;
