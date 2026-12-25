@@ -1,4 +1,4 @@
-// hen-switcher v0.1.2 - kaiHEN / okaihen profile switcher + plugin
+// hen-switcher v0.1.3 - kaiHEN / okaihen profile switcher + plugin
 // manager for Switch 2 (23.0.1, kaiHEN via Civ7 autoloader).
 // Author: Muse feat.Garnet. Prototype for hardware test.
 //
@@ -57,7 +57,7 @@
 static int g_lang = 0; // 0 = Japanese, 1 = English
 #include "strings.h"
 
-#define APP_VERSION "0.1.2"
+#define APP_VERSION "0.1.3"
 #define BASE_DIR "sdmc:/switch/hen-switcher"
 #define PROFILES_DIR BASE_DIR "/profiles"
 #define CONFIG_PATH BASE_DIR "/config.txt"
@@ -1082,9 +1082,17 @@ static void current_rescan(void) {
              g_current_match >= 0 ? g_profiles[g_current_match].id : "(none)");
 }
 
+// Defined with the GUI screens below; draws one "Scanning..." frame
+// so a long /kaihen hash walk never looks like a black-screen hang
+// (Issue #1: large /kaihen/contents/ can take minutes to hash).
+static void gui_scanning_splash(void);
+
 static void rescan_all(void) {
+    gui_scanning_splash();
+    log_line("rescan: start");
     profiles_scan();
     current_rescan();
+    log_line("rescan: done");
 }
 
 // Heuristic guess of the live environment (display only; switching
@@ -1162,6 +1170,7 @@ static bool snapshot_current(const char* id, const char* name,
                              CopyProgressFn progress, void* user,
                              char* err, size_t err_size) {
     static Manifest m;
+    gui_scanning_splash();
     if (!set_manifest("sdmc:", &m) || m.count == 0) {
         snprintf(err, err_size, "live set unreadable or empty");
         return false;
@@ -1190,6 +1199,7 @@ static bool snapshot_current(const char* id, const char* name,
     }
     // Verify the copy against the live manifest before installing.
     static Manifest check;
+    gui_scanning_splash();
     if (!set_manifest(tmp_dir, &check) || !manifest_equal(&m, &check)) {
         snprintf(err, err_size, "snapshot verification failed");
         log_line("snapshot: verification failed, discarding %s", tmp_dir);
@@ -2248,6 +2258,28 @@ static void gui_background(void) {
     gui_text(120 + gui_text_width(T(STR_TITLE), 48) + 28, 58, 30, COL_FAINT,
              ver);
     gui_text(120, 102, 26, COL_SUB, T(STR_SUBTITLE));
+}
+
+// One static "Scanning..." frame, presented before any long hash
+// walk (startup rescan, snapshot). Drawn into both framebuffers so
+// the display never flips back to an untouched (black) buffer while
+// the walk runs. No-op before GUI init.
+static void gui_scanning_splash(void) {
+    if (!g_gui)
+        return;
+    for (int i = 0; i < 2; i++) {
+        if (!gui_begin())
+            return;
+        gui_background();
+        int pw = 900, ph = 300, px = (GUI_W - pw) / 2, py = 390;
+        gui_round_rect(px, py, pw, ph, 26, COL_CARD);
+        gui_round_outline(px, py, pw, ph, 26, COL_LINE);
+        const char* msg = T(STR_SCANNING);
+        int tw = gui_text_width(msg, 44);
+        gui_text(px + (pw - tw) / 2, py + (ph - 44) / 2, 44, COL_TEXT,
+                 msg);
+        gui_end();
+    }
 }
 
 static void gui_footer(const char* hint) {

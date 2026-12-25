@@ -21,7 +21,7 @@ BUILD		:=	build
 SOURCES		:=	source
 APP_TITLE	:=	HEN Switcher
 APP_AUTHOR	:=	Muse feat.Garnet
-APP_VERSION	:=	0.1.2
+APP_VERSION	:=	0.1.3
 
 DEVKITA64	:=	$(DEVKITPRO)/devkitA64
 PREFIX		:=	$(DEVKITA64)/bin/aarch64-none-elf-

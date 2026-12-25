@@ -45,6 +45,7 @@ enum StrId {
     STR_SNAPSHOT_EXISTS,
     STR_SNAPSHOT_DONE,
     STR_WORKING,
+    STR_SCANNING,
     STR_SWITCH_DONE_TITLE,
     STR_SWITCH_DONE_BODY,
     STR_REBOOT_NOW,
@@ -146,6 +147,7 @@ static const char* const STRINGS_JA[STR_COUNT] = {
     [STR_SNAPSHOT_EXISTS] = "既存あり（退避して上書き）",
     [STR_SNAPSHOT_DONE] = "保存が完了しました。",
     [STR_WORKING] = "実行中… 電源を切らないでください",
+    [STR_SCANNING] = "スキャン中…",
     [STR_SWITCH_DONE_TITLE] = "切替が完了しました",
     [STR_SWITCH_DONE_BODY] =
         "SD カード上のファイルが入れ替わりました。\n"
@@ -271,6 +273,7 @@ static const char* const STRINGS_EN[STR_COUNT] = {
     [STR_SNAPSHOT_EXISTS] = "exists (moved aside, then overwritten)",
     [STR_SNAPSHOT_DONE] = "Snapshot saved.",
     [STR_WORKING] = "Working... do not power off",
+    [STR_SCANNING] = "Scanning...",
     [STR_SWITCH_DONE_TITLE] = "Switch complete",
     [STR_SWITCH_DONE_BODY] =
         "The files on the SD card have been swapped.\n"

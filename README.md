@@ -197,7 +197,7 @@ cd tests && cc -I../source -o host_test host_test.c && ./host_test
 
 ## 履歴
 
-v0.1.0 が最初の版です（最新は v0.1.1）。
+v0.1.0 が最初の版です（最新は v0.1.3）。
 [CHANGELOG.md](CHANGELOG.md) を参照してください。
 
 ## クレジット
