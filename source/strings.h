@@ -67,9 +67,11 @@ enum StrId {
     STR_DOWNLOAD_DONE,
     STR_DOWNLOAD_FAILED,
     STR_SRC_OFFICIAL,
+    STR_SRC_SEANHEUC,
     STR_SRC_OKAIHEN,
     STR_SRC_NX2FLOW,
     STR_SRC_OFFICIAL_DESC,
+    STR_SRC_SEANHEUC_DESC,
     STR_SRC_OKAIHEN_DESC,
     STR_SRC_NX2FLOW_DESC,
     STR_PREV_TITLE,
@@ -181,9 +183,12 @@ static const char* const STRINGS_JA[STR_COUNT] = {
     [STR_DOWNLOAD_DONE] = "プロファイルとして保存しました。切替は一覧から行ってください。",
     [STR_DOWNLOAD_FAILED] = "ダウンロードに失敗しました。ログを確認してください。",
     [STR_SRC_OFFICIAL] = "公式 kaiHEN（ダウンロード）",
+    [STR_SRC_SEANHEUC] = "SeanHeuc kaiHEN フォーク（ダウンロード）",
     [STR_SRC_OKAIHEN] = "okaihen（ダウンロード）",
     [STR_SRC_NX2FLOW] = "nx2-flow HEN 改変版（ダウンロード）",
     [STR_SRC_OFFICIAL_DESC] = "ouncebrew/kaihen の完全セット",
+    [STR_SRC_SEANHEUC_DESC] =
+        "SeanHeuc/kaihen の完全セット（本家先行フォーク、OunceShell は含みません）",
     [STR_SRC_OKAIHEN_DESC] =
         "公式ベースに okaihen を重ねたセット（nupvfs は入っていません）",
     [STR_SRC_NX2FLOW_DESC] =
@@ -309,9 +314,12 @@ static const char* const STRINGS_EN[STR_COUNT] = {
     [STR_DOWNLOAD_DONE] = "Saved as a profile. Switch from the profile list.",
     [STR_DOWNLOAD_FAILED] = "Download failed. Check the log.",
     [STR_SRC_OFFICIAL] = "Official kaiHEN (download)",
+    [STR_SRC_SEANHEUC] = "SeanHeuc kaiHEN fork (download)",
     [STR_SRC_OKAIHEN] = "okaihen (download)",
     [STR_SRC_NX2FLOW] = "nx2-flow modified HEN (download)",
     [STR_SRC_OFFICIAL_DESC] = "Full set from ouncebrew/kaihen",
+    [STR_SRC_SEANHEUC_DESC] =
+        "Full set from SeanHeuc/kaihen (fork ahead of upstream, no OunceShell)",
     [STR_SRC_OKAIHEN_DESC] =
         "okaihen overlaid on the official base (no nupvfs included)",
     [STR_SRC_NX2FLOW_DESC] =

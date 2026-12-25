@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.1.4 — 2026-12-25
+
+- HEN ダウンロード先に SeanHeuc kaiHEN フォーク
+  （SeanHeuc/kaihen）を追加（Issue #1 の要望）。完全セットを
+  `seanheuc-dl` プロファイルとして保存します。本家先行フォーク
+  （プラグインフォルダ形式、R 長押し起動時のフリーズ修正、
+  Switch 1 / Switch 2 Edition の R 起動修正など）で、
+  nx2-flow 改変 HEN プロファイルの土台でもあります。
+  OunceShell は含みません（プロファイルは `kaihen/` +
+  `hbmenu.nro` のみ）
+- 必須ファイル判定が `kaihen/bin/bootstrap.bin` 配置
+  （SeanHeuc 20261219.1 以降）も受け付けるようになりました。
+  従来の `kaihen/bootstrap.bin` 配置もそのまま有効です
+
 ## v0.1.3 — 2026-12-25
 
 - 起動時の黒画面対策（Issue #1）。最初の画面を描く前に

@@ -1,6 +1,7 @@
 # hen-switcher
 
-Switch 2（kaiHEN環境）で、kaiHEN / okaihen / nx2-flow 改変 HEN の
+Switch 2（kaiHEN環境）で、kaiHEN / SeanHeuc フォーク / okaihen /
+nx2-flow 改変 HEN の
 プロファイルをワンボタンで切り替えるツールです。プラグイン管理と、
 HEN のダウンロード（プロファイルとして保存）も本体だけでできます。
 作者: Muse feat.Garnet
@@ -41,6 +42,13 @@ GitHub into stored profiles — never touching the live set.*
   （`okaihen` / `official` / `nx2flow`）を上書き・退避することは
   決してありません
   - 公式 kaiHEN: ouncebrew/kaihen の完全セット → `official-dl`
+  - SeanHeuc kaiHEN フォーク: SeanHeuc/kaihen の完全セット
+    → `seanheuc-dl`。本家 main の未リリース変更を取り込んだ
+    先行フォークです（プラグインフォルダ形式、R 長押し起動時の
+    フリーズ修正、Switch 1 / Switch 2 Edition の R 起動修正など）。
+    nx2-flow 改変 HEN プロファイルの土台もこのフォークです。
+    ※ OunceShell は含まれません（プロファイルは `kaihen/` +
+    `hbmenu.nro` のみ）
   - okaihen: 公式ベースに okaihen（hen/ro/attach/bootstrap）を
     重ねたセット → `okaihen-dl`
     ※ nupvfs 等のプラグインは含まれません。必要なプラグインは
@@ -197,7 +205,7 @@ cd tests && cc -I../source -o host_test host_test.c && ./host_test
 
 ## 履歴
 
-v0.1.0 が最初の版です（最新は v0.1.3）。
+v0.1.0 が最初の版です（最新は v0.1.4）。
 [CHANGELOG.md](CHANGELOG.md) を参照してください。
 
 ## クレジット
@@ -214,8 +222,8 @@ GPL-3.0-or-later（[LICENSE](LICENSE)）。
 
 ## English
 
-hen-switcher switches kaiHEN profiles (official kaiHEN / okaihen /
-nx2-flow modified HEN) on Switch 2 (23.0.1, Civ7 autoloader), manages
+hen-switcher switches kaiHEN profiles (official kaiHEN / SeanHeuc
+fork / okaihen / nx2-flow modified HEN) on Switch 2 (23.0.1, Civ7 autoloader), manages
 plugins, and can download HEN builds from GitHub into stored profiles.
 Author: Muse feat.Garnet.
 
@@ -246,7 +254,11 @@ Features:
 - In-tool HEN download from GitHub into a stored profile only (live
   set untouched; keep 90DNS as-is — primary `163.172.141.219`,
   secondary `207.246.121.77` for Asia/Oceania, IPv6 blocked):
-  official kaiHEN full set (`official-dl`); okaihen overlaid on the
+  official kaiHEN full set (`official-dl`); SeanHeuc kaiHEN fork
+  full set (`seanheuc-dl`, a fork ahead of upstream — plugin folders,
+  R-launch freeze fix, Switch 1 / Switch 2 Edition R-launch fixes;
+  also the base of the nx2-flow profile; OunceShell not included);
+  okaihen overlaid on the
   official base (`okaihen-dl`, no nupvfs or other plugins included);
   nx2-flow modified hen/ro overlaid on the SeanHeuc base its README
   requires (`nx2flow-dl`). Downloads go to `*-dl` profiles and can

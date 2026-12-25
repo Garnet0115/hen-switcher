@@ -448,11 +448,21 @@ static inline bool zip_entry_dest(ZipKind kind, const char* entry,
     return false;
 }
 
-// Required files for a profile to be switchable at all.
+// Required files for a profile to be switchable at all. The
+// bootstrap may sit at kaihen/bootstrap.bin (official, older
+// SeanHeuc) or kaihen/bin/bootstrap.bin (SeanHeuc 20261219.1+;
+// Civ-Autoloader prefers bin/ and falls back to kaihen/).
 static inline bool manifest_has_required(const Manifest* m,
                                          char* missing, size_t missing_size) {
+    const ManifestEntry* boot = manifest_find(m, "kaihen/bootstrap.bin");
+    if (!boot || boot->size == 0)
+        boot = manifest_find(m, "kaihen/bin/bootstrap.bin");
+    if (!boot || boot->size == 0) {
+        if (missing)
+            snprintf(missing, missing_size, "kaihen/bootstrap.bin");
+        return false;
+    }
     static const char* required[] = {
-        "kaihen/bootstrap.bin",
         "kaihen/bin/hen/main",
         "kaihen/bin/ro/main",
         "kaihen/bin/game/main",

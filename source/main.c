@@ -1,4 +1,4 @@
-// hen-switcher v0.1.3 - kaiHEN / okaihen profile switcher + plugin
+// hen-switcher v0.1.4 - kaiHEN / okaihen profile switcher + plugin
 // manager for Switch 2 (23.0.1, kaiHEN via Civ7 autoloader).
 // Author: Muse feat.Garnet. Prototype for hardware test.
 //
@@ -29,6 +29,12 @@
 //  - Olmectron/nx2-flow v0.8.2 asset kaihen-nx2-fork-20261208.1.zip:
 //    sdcard/kaihen/bin/{hen,ro}/main only; its README requires the
 //    SeanHeuc/kaihen 20261208.1 full set as base -> built on that.
+//  - SeanHeuc/kaihen latest 20261219.1, asset
+//    kaiHEN-20261219.1.zip (verified 2026-12-25): sdcard/kaihen/**
+//    (bootstrap at kaihen/bin/bootstrap.bin; older releases had
+//    kaihen/bootstrap.bin), sdcard/hbmenu.nro,
+//    sdcard/switch/ounceshell/ounceshell.nro (not extracted:
+//    profiles hold kaihen/ + hbmenu.nro only).
 
 #include <switch.h>
 
@@ -57,7 +63,7 @@
 static int g_lang = 0; // 0 = Japanese, 1 = English
 #include "strings.h"
 
-#define APP_VERSION "0.1.3"
+#define APP_VERSION "0.1.4"
 #define BASE_DIR "sdmc:/switch/hen-switcher"
 #define PROFILES_DIR BASE_DIR "/profiles"
 #define CONFIG_PATH BASE_DIR "/config.txt"
@@ -1612,6 +1618,8 @@ typedef struct {
 static HenSource g_sources[] = {
     {"official-dl", "Official kaiHEN (download)", "ouncebrew/kaihen", NULL,
      ZIP_KIND_BASE},
+    {"seanheuc-dl", "SeanHeuc kaiHEN fork (download)", "SeanHeuc/kaihen",
+     NULL, ZIP_KIND_BASE},
     {"okaihen-dl", "okaihen (download)", "ouncebrew/kaihen",
      "Doofenshmirtz-Homebrew-Incorporated/okaihen", ZIP_KIND_OKAIHEN},
     {"nx2flow-dl", "nx2-flow modified HEN (download)", "SeanHeuc/kaihen",
@@ -2748,9 +2756,10 @@ static void screen_download(void) {
         gui_text(120, 190, 38, COL_TEXT, T(STR_DOWNLOAD_TITLE));
         gui_text_wrap(120, 246, 26, COL_AMBER, T(STR_DOWNLOAD_NOTE), 1680, 36,
                       3);
-        static const int name_ids[3] = {STR_SRC_OFFICIAL, STR_SRC_OKAIHEN,
-                                        STR_SRC_NX2FLOW};
-        static const int desc_ids[3] = {STR_SRC_OFFICIAL_DESC,
+        static const int name_ids[4] = {STR_SRC_OFFICIAL, STR_SRC_SEANHEUC,
+                                        STR_SRC_OKAIHEN, STR_SRC_NX2FLOW};
+        static const int desc_ids[4] = {STR_SRC_OFFICIAL_DESC,
+                                        STR_SRC_SEANHEUC_DESC,
                                         STR_SRC_OKAIHEN_DESC,
                                         STR_SRC_NX2FLOW_DESC};
         for (int i = 0; i < SOURCE_COUNT; i++) {

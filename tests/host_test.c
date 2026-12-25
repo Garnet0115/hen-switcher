@@ -161,6 +161,10 @@ static void test_zip(void) {
     CHECK(!zip_entry_dest(ZIP_KIND_BASE,
                           "sdcard/switch/ounceshell/ounceshell.nro", dest,
                           sizeof(dest)));
+    // SeanHeuc 20261219.1 layout: bootstrap under bin/.
+    CHECK(zip_entry_dest(ZIP_KIND_BASE, "sdcard/kaihen/bin/bootstrap.bin",
+                         dest, sizeof(dest)) &&
+          strcmp(dest, "kaihen/bin/bootstrap.bin") == 0);
     CHECK(!zip_entry_dest(ZIP_KIND_BASE, "sdcard/kaihen/", dest,
                           sizeof(dest)));
     // okaihen overlay mapping.
@@ -201,6 +205,15 @@ static void test_required(void) {
     // Zero-size required file counts as missing.
     manifest_add(&m, "kaihen/bin/hen/main", 0, 1);
     CHECK(!manifest_has_required(&m, missing, sizeof(missing)));
+    // Bootstrap only at kaihen/bin/bootstrap.bin (SeanHeuc
+    // 20261219.1+) also satisfies the requirement.
+    Manifest m2;
+    manifest_init(&m2);
+    manifest_add(&m2, "kaihen/bin/bootstrap.bin", 33856, 1);
+    manifest_add(&m2, "kaihen/bin/hen/main", 1, 1);
+    manifest_add(&m2, "kaihen/bin/ro/main", 1, 1);
+    manifest_add(&m2, "kaihen/bin/game/main", 1, 1);
+    CHECK(manifest_has_required(&m2, missing, sizeof(missing)));
 }
 
 static const char* SAMPLE_JSON =
@@ -229,6 +242,12 @@ static void test_json(void) {
     // Wrong tag: no base asset picked (never guess a filename).
     CHECK(pick_asset(ZIP_KIND_BASE, "99999999.9", assets, n) == NULL);
     CHECK(pick_asset(ZIP_KIND_OKAIHEN, tag, assets, n) == NULL);
+    // SeanHeuc fork asset: kaiHEN-<tag>.zip among libkaihen pkg.
+    ReleaseAsset sh[2] = {
+        {"libkaihen-20261219.1-1-any.pkg.tar.zst", 27000, "https://x/y"},
+        {"kaiHEN-20261219.1.zip", 21005617, "https://x/z"},
+    };
+    CHECK(pick_asset(ZIP_KIND_BASE, "20261219.1", sh, 2) == &sh[1]);
 
     static const char* OK_JSON =
         "{\"tag_name\":\"build-4d1a496\",\"published_at\":\"2026-12-15\","
