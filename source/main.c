@@ -1,4 +1,4 @@
-// hen-switcher v0.1.4 - kaiHEN / okaihen profile switcher + plugin
+// hen-switcher v0.1.5 - kaiHEN / okaihen profile switcher + plugin
 // manager for Switch 2 (23.0.1, kaiHEN via Civ7 autoloader).
 // Author: Muse feat.Garnet. Prototype for hardware test.
 //
@@ -19,9 +19,16 @@
 //  - A switch changes files on the SD card only. The running HEN
 //    is unchanged until reboot + Civ7 Load Game re-entry.
 //
-// Verified release layouts (2026-12-16, GitHub API + zip listing):
-//  - ouncebrew/kaihen latest 20261201.1, asset kaiHEN-20261201.1.zip:
-//    sdcard/kaihen/**, sdcard/hbmenu.nro, bootstrap.bin at zip root.
+// Verified release layouts (GitHub API + zip listing):
+//  - ouncebrew/kaihen 20261201.1 (2026-12-16), asset
+//    kaiHEN-20261201.1.zip: sdcard/kaihen/**, sdcard/hbmenu.nro,
+//    bootstrap.bin at zip root. Pinned as the date-based entry.
+//  - ouncebrew/kaihen 1.0.0 (2026-12-30), asset kaihen_1_0_0.zip
+//    (21,482,550 bytes): same sdcard layout, bootstrap.bin at zip
+//    root, plus sdcard/switch/hpak.nro and ounceshell (not
+//    extracted). Separate pinned entry (official100-dl); its
+//    release notes warn most autoloaders (incl. Civ VII) may need
+//    updates, only SmileBASIC 4 officially supported.
 //  - Doofenshmirtz-Homebrew-Incorporated/okaihen latest
 //    build-4d1a496..., asset okaihen.zip: hen/main, ro/main,
 //    attach/subsdk, bootstrap.bin (overlay; no game/main, no
@@ -63,7 +70,7 @@
 static int g_lang = 0; // 0 = Japanese, 1 = English
 #include "strings.h"
 
-#define APP_VERSION "0.1.4"
+#define APP_VERSION "0.1.5"
 #define BASE_DIR "sdmc:/switch/hen-switcher"
 #define PROFILES_DIR BASE_DIR "/profiles"
 #define CONFIG_PATH BASE_DIR "/config.txt"
@@ -1601,6 +1608,7 @@ typedef struct {
     const char* base_repo;    // full-set zip repo
     const char* overlay_repo; // NULL for official
     ZipKind overlay_kind;
+    const char* base_pin; // pinned base release tag, NULL = latest
     // Fetched latest info:
     bool fetched;
     char base_tag[96];
@@ -1615,26 +1623,43 @@ typedef struct {
 // Download profile ids carry a -dl suffix, distinct from the
 // snapshot slots {okaihen, official, nx2flow}, so downloading can
 // never move aside / replace a snapshot (e.g. the golden okaihen).
+// The official date-based line and 1.0.0 are separate entries,
+// each pinned to its tag: 1.0.0 changed the asset naming
+// (kaihen_1_0_0.zip) and, per its release notes, most autoloaders
+// (including Civ VII) may need updates to load it, so it must
+// never silently replace the known-good official-dl profile.
+// okaihen's base is likewise pinned to the date-based official
+// release it was built against, not 1.0.0.
 static HenSource g_sources[] = {
-    {"official-dl", "Official kaiHEN (download)", "ouncebrew/kaihen", NULL,
-     ZIP_KIND_BASE},
+    {"official-dl", "Official kaiHEN 20261201.1 (download)",
+     "ouncebrew/kaihen", NULL, ZIP_KIND_BASE, "20261201.1"},
+    {"official100-dl", "Official kaiHEN 1.0.0 (download)",
+     "ouncebrew/kaihen", NULL, ZIP_KIND_BASE, "1.0.0"},
     {"seanheuc-dl", "SeanHeuc kaiHEN fork (download)", "SeanHeuc/kaihen",
-     NULL, ZIP_KIND_BASE},
+     NULL, ZIP_KIND_BASE, NULL},
     {"okaihen-dl", "okaihen (download)", "ouncebrew/kaihen",
-     "Doofenshmirtz-Homebrew-Incorporated/okaihen", ZIP_KIND_OKAIHEN},
+     "Doofenshmirtz-Homebrew-Incorporated/okaihen", ZIP_KIND_OKAIHEN,
+     "20261201.1"},
     {"nx2flow-dl", "nx2-flow modified HEN (download)", "SeanHeuc/kaihen",
-     "Olmectron/nx2-flow", ZIP_KIND_FORK},
+     "Olmectron/nx2-flow", ZIP_KIND_FORK, NULL},
 };
 #define SOURCE_COUNT ((int)(sizeof(g_sources) / sizeof(g_sources[0])))
 
-// Fetch releases/latest for one repo and pick the asset for kind.
-static bool fetch_latest(const char* repo, ZipKind kind, char* tag,
-                         size_t tag_size, char* date, size_t date_size,
-                         ReleaseAsset* asset_out, char* err,
-                         size_t err_size) {
+// Fetch one release for a repo (releases/latest, or the pinned
+// tag via releases/tags/<tag>) and pick the asset for kind.
+static bool fetch_release(const char* repo, ZipKind kind,
+                          const char* pin_tag, char* tag,
+                          size_t tag_size, char* date, size_t date_size,
+                          ReleaseAsset* asset_out, char* err,
+                          size_t err_size) {
     char url[256];
-    snprintf(url, sizeof(url),
-             "https://api.github.com/repos/%s/releases/latest", repo);
+    if (pin_tag)
+        snprintf(url, sizeof(url),
+                 "https://api.github.com/repos/%s/releases/tags/%s", repo,
+                 pin_tag);
+    else
+        snprintf(url, sizeof(url),
+                 "https://api.github.com/repos/%s/releases/latest", repo);
     MemSink mem = {0};
     mem.max = MAX_API_SIZE;
     int status = 0;
@@ -1650,17 +1675,19 @@ static bool fetch_latest(const char* repo, ZipKind kind, char* tag,
         date[10] = '\0'; // keep YYYY-MM-DD
     static ReleaseAsset assets[32];
     int n = json_release_assets(mem.buf, assets, 32);
+    if (ok && pin_tag && strcmp(tag, pin_tag) != 0)
+        ok = false; // pinned fetch must return exactly that release
     const ReleaseAsset* picked = ok ? pick_asset(kind, tag, assets, n) : NULL;
     if (!picked) {
         snprintf(err, err_size,
-                 "%s: no matching asset in latest release %s (%d assets)",
-                 repo, tag, n);
+                 "%s: no matching asset in release %s (%d assets)", repo,
+                 tag, n);
         log_line("download: %s", err);
         free(mem.buf);
         return false;
     }
     *asset_out = *picked;
-    log_line("download: %s latest=%s asset=%s (%llu bytes)", repo, tag,
+    log_line("download: %s release=%s asset=%s (%llu bytes)", repo, tag,
              picked->name, picked->size);
     free(mem.buf);
     return true;
@@ -1672,7 +1699,8 @@ static bool source_fetch(HenSource* s) {
         snprintf(s->fetch_err, sizeof(s->fetch_err), "%s", err);
         return false;
     }
-    if (!fetch_latest(s->base_repo, ZIP_KIND_BASE, s->base_tag,
+    if (!fetch_release(s->base_repo, ZIP_KIND_BASE, s->base_pin,
+                       s->base_tag,
                       sizeof(s->base_tag), s->base_date,
                       sizeof(s->base_date), &s->base_asset, err,
                       sizeof(err))) {
@@ -1680,7 +1708,8 @@ static bool source_fetch(HenSource* s) {
         return false;
     }
     if (s->overlay_repo &&
-        !fetch_latest(s->overlay_repo, s->overlay_kind, s->overlay_tag,
+        !fetch_release(s->overlay_repo, s->overlay_kind, NULL,
+                       s->overlay_tag,
                       sizeof(s->overlay_tag), s->overlay_date,
                       sizeof(s->overlay_date), &s->overlay_asset, err,
                       sizeof(err))) {
@@ -2756,9 +2785,12 @@ static void screen_download(void) {
         gui_text(120, 190, 38, COL_TEXT, T(STR_DOWNLOAD_TITLE));
         gui_text_wrap(120, 246, 26, COL_AMBER, T(STR_DOWNLOAD_NOTE), 1680, 36,
                       3);
-        static const int name_ids[4] = {STR_SRC_OFFICIAL, STR_SRC_SEANHEUC,
-                                        STR_SRC_OKAIHEN, STR_SRC_NX2FLOW};
-        static const int desc_ids[4] = {STR_SRC_OFFICIAL_DESC,
+        static const int name_ids[5] = {STR_SRC_OFFICIAL,
+                                        STR_SRC_OFFICIAL100,
+                                        STR_SRC_SEANHEUC, STR_SRC_OKAIHEN,
+                                        STR_SRC_NX2FLOW};
+        static const int desc_ids[5] = {STR_SRC_OFFICIAL_DESC,
+                                        STR_SRC_OFFICIAL100_DESC,
                                         STR_SRC_SEANHEUC_DESC,
                                         STR_SRC_OKAIHEN_DESC,
                                         STR_SRC_NX2FLOW_DESC};
@@ -2771,21 +2803,21 @@ static void screen_download(void) {
                 if (s->overlay_repo)
                     snprintf(sub, sizeof(sub),
                              "%s / %s %s (%s) + %s (%s) / %.1f MB",
-                             T(desc_ids[i]), T(STR_DOWNLOAD_LATEST),
+                             T(desc_ids[i]), T(STR_DOWNLOAD_VERSION),
                              s->overlay_tag, s->overlay_date, s->base_tag,
                              s->base_date, total / 1048576.0);
                 else
                     snprintf(sub, sizeof(sub), "%s / %s %s (%s) / %.1f MB",
-                             T(desc_ids[i]), T(STR_DOWNLOAD_LATEST),
+                             T(desc_ids[i]), T(STR_DOWNLOAD_VERSION),
                              s->base_tag, s->base_date, total / 1048576.0);
             } else {
                 snprintf(sub, sizeof(sub), "%s / %s", T(desc_ids[i]),
                          s->fetch_err);
             }
-            int y = 380 + i * 132;
-            gui_row(120, y, 1680, 116, i == sel, T(name_ids[i]), sub,
+            int y = 370 + i * 122;
+            gui_row(120, y, 1680, 108, i == sel, T(name_ids[i]), sub,
                     s->fetched ? s->profile_id : NULL, COL_BLUE);
-            if (tap_in(&in, 120, y, 1680, 116))
+            if (tap_in(&in, 120, y, 1680, 108))
                 chosen = i;
         }
         gui_footer(T(STR_HINT_LIST));
@@ -2802,7 +2834,7 @@ static void screen_download(void) {
                      T(name_ids[chosen]));
             snprintf(body, sizeof(body), "%s\n\n%s\n%s %s / %s",
                      T(STR_DOWNLOAD_CONFIRM_BODY), T(desc_ids[chosen]),
-                     T(STR_DOWNLOAD_LATEST),
+                     T(STR_DOWNLOAD_VERSION),
                      s->overlay_repo ? s->overlay_tag : s->base_tag,
                      s->overlay_repo ? s->overlay_date : s->base_date);
             if (!gui_confirm(title, body, T(STR_SELECT)))

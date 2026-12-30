@@ -591,7 +591,9 @@ static inline int json_release_assets(const char* json, ReleaseAsset* assets,
 }
 
 // Asset selection per source. tag is the release tag_name.
-//   base:    "kaiHEN-<tag>.zip" exactly
+//   base:    "kaiHEN-<tag>.zip" (date-based releases) or
+//            "kaihen_<tag with '.' -> '_'>.zip" (official 1.0.0:
+//            kaihen_1_0_0.zip)
 //   okaihen: "okaihen.zip" exactly
 //   fork:    "kaihen-nx2-fork-*.zip"
 static inline const ReleaseAsset* pick_asset(ZipKind kind, const char* tag,
@@ -602,10 +604,21 @@ static inline const ReleaseAsset* pick_asset(ZipKind kind, const char* tag,
         const char* name = assets[i].name;
         bool match = false;
         switch (kind) {
-        case ZIP_KIND_BASE:
+        case ZIP_KIND_BASE: {
             snprintf(want, sizeof(want), "kaiHEN-%s.zip", tag);
             match = strcmp(name, want) == 0;
+            if (!match) {
+                char underscored[128];
+                snprintf(underscored, sizeof(underscored), "%s", tag);
+                for (char* c = underscored; *c; c++)
+                    if (*c == '.')
+                        *c = '_';
+                snprintf(want, sizeof(want), "kaihen_%s.zip",
+                         underscored);
+                match = strcmp(name, want) == 0;
+            }
             break;
+        }
         case ZIP_KIND_OKAIHEN:
             match = strcmp(name, "okaihen.zip") == 0;
             break;

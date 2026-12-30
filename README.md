@@ -36,12 +36,22 @@ GitHub into stored profiles — never touching the live set.*
   起動を止めることがあります（オートローダーが止まる原因に
   なります）。プロファイル一覧で X を押すと、そのプロファイル内の
   プラグインを見るだけ表示できます
-- **HEN をダウンロード**: GitHub から最新版を取得してプロファイル
+- **HEN をダウンロード**: GitHub から取得してプロファイル
   として保存します（現在の `/kaihen` は触りません）。
   ダウンロード先は `*-dl` プロファイルなので、保存スロット
   （`okaihen` / `official` / `nx2flow`）を上書き・退避することは
   決してありません
-  - 公式 kaiHEN: ouncebrew/kaihen の完全セット → `official-dl`
+  - 公式 kaiHEN 20261201.1: ouncebrew/kaihen 日付版の完全セット
+    → `official-dl`（この版に固定しています）
+  - 公式 kaiHEN 1.0.0: ouncebrew/kaihen 1.0.0 の完全セット
+    → `official100-dl`（`official-dl` とは別の選択肢です）
+    ※ **注意**: 1.0.0 のリリースノートによると、ほとんどの
+    オートローダーは更新が必要で、Civ VII や Minecraft Bedrock
+    経由では起動できない可能性があります（公式サポートは
+    SmileBASIC 4 のみ）。ダウンロードはプロファイル保存のみ
+    ですが、切替は自己責任です。必ず動くプロファイルを
+    残したうえで試してください。hpak / OunceShell は含まれません
+    （プロファイルは `kaihen/` + `hbmenu.nro` のみ）
   - SeanHeuc kaiHEN フォーク: SeanHeuc/kaihen の完全セット
     → `seanheuc-dl`。本家 main の未リリース変更を取り込んだ
     先行フォークです（プラグインフォルダ形式、R 長押し起動時の
@@ -49,8 +59,9 @@ GitHub into stored profiles — never touching the live set.*
     nx2-flow 改変 HEN プロファイルの土台もこのフォークです。
     ※ OunceShell は含まれません（プロファイルは `kaihen/` +
     `hbmenu.nro` のみ）
-  - okaihen: 公式ベースに okaihen（hen/ro/attach/bootstrap）を
-    重ねたセット → `okaihen-dl`
+  - okaihen: 公式 20261201.1 ベースに okaihen
+    （hen/ro/attach/bootstrap）を重ねたセット → `okaihen-dl`
+    （土台は 1.0.0 ではなく日付版に固定しています）
     ※ nupvfs 等のプラグインは含まれません。必要なプラグインは
     保存済み環境から手動でコピーしてください
   - nx2-flow 改変 HEN: SeanHeuc/kaihen ベースに nx2-flow の
@@ -162,9 +173,12 @@ GitHub into stored profiles — never touching the live set.*
 ## 注意
 
 - v0.1.x プロトタイプです。実機未検証の項目が残っています
-- okaihen のダウンロード版は公式最新ベースとの組み合わせで、
-  バージョン相性は未検証です。現在の動作環境は必ず先に
-  保存してください
+- okaihen のダウンロード版は公式 20261201.1 ベースとの
+  組み合わせで、バージョン相性は未検証です。現在の動作環境は
+  必ず先に保存してください
+- 公式 kaiHEN 1.0.0（`official100-dl`）は Civ VII
+  オートローダーで起動できる保証がありません（上記注意参照）。
+  切替前に動くプロファイルと PC 復旧手順を用意してください
 
 ## ビルド
 
@@ -205,7 +219,7 @@ cd tests && cc -I../source -o host_test host_test.c && ./host_test
 
 ## 履歴
 
-v0.1.0 が最初の版です（最新は v0.1.4）。
+v0.1.0 が最初の版です（最新は v0.1.5）。
 [CHANGELOG.md](CHANGELOG.md) を参照してください。
 
 ## クレジット
@@ -254,12 +268,20 @@ Features:
 - In-tool HEN download from GitHub into a stored profile only (live
   set untouched; keep 90DNS as-is — primary `163.172.141.219`,
   secondary `207.246.121.77` for Asia/Oceania, IPv6 blocked):
-  official kaiHEN full set (`official-dl`); SeanHeuc kaiHEN fork
+  official kaiHEN 20261201.1 full set (`official-dl`, pinned to
+  the date-based line); official kaiHEN 1.0.0 full set as a
+  separate entry (`official100-dl`) — **warning:** its release
+  notes say most autoloaders need updates and Civ VII / Minecraft
+  Bedrock may not load it (only SmileBASIC 4 is officially
+  supported), so switching to it is at your own risk; keep a
+  known-good profile. hpak / OunceShell are not included.
+  SeanHeuc kaiHEN fork
   full set (`seanheuc-dl`, a fork ahead of upstream — plugin folders,
   R-launch freeze fix, Switch 1 / Switch 2 Edition R-launch fixes;
   also the base of the nx2-flow profile; OunceShell not included);
   okaihen overlaid on the
-  official base (`okaihen-dl`, no nupvfs or other plugins included);
+  official 20261201.1 base (`okaihen-dl`, no nupvfs or other
+  plugins included);
   nx2-flow modified hen/ro overlaid on the SeanHeuc base its README
   requires (`nx2flow-dl`). Downloads go to `*-dl` profiles and can
   never overwrite or displace a snapshot slot; an existing `*-dl`

@@ -62,15 +62,18 @@ enum StrId {
     STR_DOWNLOAD_NOTE,
     STR_DOWNLOAD_CHECKING,
     STR_DOWNLOAD_LATEST,
+    STR_DOWNLOAD_VERSION,
     STR_DOWNLOAD_CONFIRM_BODY,
     STR_DOWNLOADING,
     STR_DOWNLOAD_DONE,
     STR_DOWNLOAD_FAILED,
     STR_SRC_OFFICIAL,
+    STR_SRC_OFFICIAL100,
     STR_SRC_SEANHEUC,
     STR_SRC_OKAIHEN,
     STR_SRC_NX2FLOW,
     STR_SRC_OFFICIAL_DESC,
+    STR_SRC_OFFICIAL100_DESC,
     STR_SRC_SEANHEUC_DESC,
     STR_SRC_OKAIHEN_DESC,
     STR_SRC_NX2FLOW_DESC,
@@ -176,21 +179,26 @@ static const char* const STRINGS_JA[STR_COUNT] = {
         "オンライン接続が必要です。90DNS 設定のまま接続してください。",
     [STR_DOWNLOAD_CHECKING] = "最新版を確認中…",
     [STR_DOWNLOAD_LATEST] = "最新版",
+    [STR_DOWNLOAD_VERSION] = "版",
     [STR_DOWNLOAD_CONFIRM_BODY] =
         "ダウンロードしてプロファイルとして保存します。\n"
         "現在の環境は変わりません。切替はプロファイル一覧から別に行います。",
     [STR_DOWNLOADING] = "ダウンロード中…",
     [STR_DOWNLOAD_DONE] = "プロファイルとして保存しました。切替は一覧から行ってください。",
     [STR_DOWNLOAD_FAILED] = "ダウンロードに失敗しました。ログを確認してください。",
-    [STR_SRC_OFFICIAL] = "公式 kaiHEN（ダウンロード）",
+    [STR_SRC_OFFICIAL] = "公式 kaiHEN 20261201.1（ダウンロード）",
+    [STR_SRC_OFFICIAL100] = "公式 kaiHEN 1.0.0（ダウンロード）",
     [STR_SRC_SEANHEUC] = "SeanHeuc kaiHEN フォーク（ダウンロード）",
     [STR_SRC_OKAIHEN] = "okaihen（ダウンロード）",
     [STR_SRC_NX2FLOW] = "nx2-flow HEN 改変版（ダウンロード）",
-    [STR_SRC_OFFICIAL_DESC] = "ouncebrew/kaihen の完全セット",
+    [STR_SRC_OFFICIAL_DESC] =
+        "ouncebrew/kaihen 日付版の完全セット（20261201.1 に固定）",
+    [STR_SRC_OFFICIAL100_DESC] =
+        "注意: Civ VII オートローダーでは起動できない可能性（公式サポートは SmileBASIC 4 のみ）。切替は自己責任、動くプロファイルを残して",
     [STR_SRC_SEANHEUC_DESC] =
         "SeanHeuc/kaihen の完全セット（本家先行フォーク、OunceShell は含みません）",
     [STR_SRC_OKAIHEN_DESC] =
-        "公式ベースに okaihen を重ねたセット（nupvfs は入っていません）",
+        "公式 20261201.1 ベースに okaihen を重ねたセット（nupvfs は入っていません）",
     [STR_SRC_NX2FLOW_DESC] =
         "SeanHeuc 版ベースに nx2-flow 改変 hen/ro を重ねたセット",
     [STR_PREV_TITLE] = "prev バックアップ",
@@ -306,6 +314,7 @@ static const char* const STRINGS_EN[STR_COUNT] = {
         "Needs an online connection; keep your 90DNS settings as they are.",
     [STR_DOWNLOAD_CHECKING] = "Checking latest release...",
     [STR_DOWNLOAD_LATEST] = "latest",
+    [STR_DOWNLOAD_VERSION] = "version",
     [STR_DOWNLOAD_CONFIRM_BODY] =
         "Download and save as a profile.\n"
         "The current environment does not change; switch separately\n"
@@ -313,15 +322,19 @@ static const char* const STRINGS_EN[STR_COUNT] = {
     [STR_DOWNLOADING] = "Downloading...",
     [STR_DOWNLOAD_DONE] = "Saved as a profile. Switch from the profile list.",
     [STR_DOWNLOAD_FAILED] = "Download failed. Check the log.",
-    [STR_SRC_OFFICIAL] = "Official kaiHEN (download)",
+    [STR_SRC_OFFICIAL] = "Official kaiHEN 20261201.1 (download)",
+    [STR_SRC_OFFICIAL100] = "Official kaiHEN 1.0.0 (download)",
     [STR_SRC_SEANHEUC] = "SeanHeuc kaiHEN fork (download)",
     [STR_SRC_OKAIHEN] = "okaihen (download)",
     [STR_SRC_NX2FLOW] = "nx2-flow modified HEN (download)",
-    [STR_SRC_OFFICIAL_DESC] = "Full set from ouncebrew/kaihen",
+    [STR_SRC_OFFICIAL_DESC] =
+        "Full set from ouncebrew/kaihen, date-based line (pinned to 20261201.1)",
+    [STR_SRC_OFFICIAL100_DESC] =
+        "Warning: may not boot via the Civ VII autoloader (only SmileBASIC 4 is officially supported). Switch at your own risk; keep a known-good profile",
     [STR_SRC_SEANHEUC_DESC] =
         "Full set from SeanHeuc/kaihen (fork ahead of upstream, no OunceShell)",
     [STR_SRC_OKAIHEN_DESC] =
-        "okaihen overlaid on the official base (no nupvfs included)",
+        "okaihen overlaid on the official 20261201.1 base (no nupvfs included)",
     [STR_SRC_NX2FLOW_DESC] =
         "nx2-flow hen/ro overlaid on the SeanHeuc base",
     [STR_PREV_TITLE] = "Prev backups",

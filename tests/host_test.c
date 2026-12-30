@@ -156,6 +156,16 @@ static void test_zip(void) {
     CHECK(zip_entry_dest(ZIP_KIND_BASE, "bootstrap.bin", dest,
                          sizeof(dest)) &&
           strcmp(dest, "kaihen/bootstrap.bin") == 0);
+    // kaiHEN 1.0.0 layout extras stay out of the profile.
+    CHECK(!zip_entry_dest(ZIP_KIND_BASE, "sdcard/switch/hpak.nro", dest,
+                          sizeof(dest)));
+    CHECK(zip_entry_dest(ZIP_KIND_BASE, "sdcard/kaihen/system.json",
+                         dest, sizeof(dest)) &&
+          strcmp(dest, "kaihen/system.json") == 0);
+    CHECK(zip_entry_dest(ZIP_KIND_BASE,
+                         "sdcard/kaihen/bin/creport/rtld", dest,
+                         sizeof(dest)) &&
+          strcmp(dest, "kaihen/bin/creport/rtld") == 0);
     CHECK(!zip_entry_dest(ZIP_KIND_BASE, "licenses/foo.txt", dest,
                           sizeof(dest)));
     CHECK(!zip_entry_dest(ZIP_KIND_BASE,
@@ -248,6 +258,17 @@ static void test_json(void) {
         {"kaiHEN-20261219.1.zip", 21005617, "https://x/z"},
     };
     CHECK(pick_asset(ZIP_KIND_BASE, "20261219.1", sh, 2) == &sh[1]);
+    // Official 1.0.0 asset: kaihen_1_0_0.zip (lowercase,
+    // underscores). The old kaiHEN-<tag>.zip expectation missed it
+    // (Issue #2).
+    ReleaseAsset v100[1] = {
+        {"kaihen_1_0_0.zip", 21482550, "https://x/100"},
+    };
+    CHECK(pick_asset(ZIP_KIND_BASE, "1.0.0", v100, 1) == &v100[0]);
+    CHECK(pick_asset(ZIP_KIND_BASE, "1.0.1", v100, 1) == NULL);
+    // Date-based naming still wins for its own tag, and a 1.0.0
+    // asset is never picked for a date tag (separate entries).
+    CHECK(pick_asset(ZIP_KIND_BASE, "20261201.1", v100, 1) == NULL);
 
     static const char* OK_JSON =
         "{\"tag_name\":\"build-4d1a496\",\"published_at\":\"2026-12-15\","
