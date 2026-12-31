@@ -25,6 +25,19 @@ GitHub into stored profiles — never touching the live set.*
   `/hbmenu.prev-日時.nro`）に残ります。削除は一切しません。
   切替後は再起動して Civ7 の Load Game から入り直してください
   （今動いている HEN は変わりません）。再起動ボタンも用意しています
+- **一覧のスクロールと派生の色分け**（v0.1.6）: プロファイルが
+  画面に収まらない数でも、十字キー上下（長押しリピートあり）と
+  スティック上下でスクロールして選べます。右端にスクロールバー、
+  右上に「3/12」のような位置表示が出ます。プラグイン一覧、
+  prev バックアップ一覧、プラグイン保存先選択も同じです。
+  プロファイルは派生ごとに色分け・グループ化されます
+  （公式 kaiHEN=青、okaihen=橙、SeanHeuc フォーク=紫、
+  nx2-flow 改変=緑、その他=灰）。行の左端の色バーと右側の
+  小さなタグで見分けられ、並びも公式→okaihen→SeanHeuc→
+  nx2-flow→その他の順にまとまります。ダウンロード画面と
+  保存スロット選択も同じ色分けです。現在の環境と一致する
+  プロファイルには従来どおり「現在と同じ」バッジが付き、
+  一覧を開いたとき最初からその行が選択されています
 - **保存（スナップショット）必須**: 現在の環境がどのプロファイルとも
   一致しない間は、切替も prev 復元も実行できません。大事な環境を
   失わないための仕組みです。プラグインを有効/無効に切り替えた後も
@@ -88,7 +101,8 @@ GitHub into stored profiles — never touching the live set.*
   戻せます（現在の環境は新しい prev として退避されます）
 - **言語**: 日本語 / English 切替
   （`/switch/hen-switcher/config.txt` に保存）
-- 操作: 十字キー上下で選択、A 決定、B 戻る、+ 終了。タッチでも選べます
+- 操作: 十字キー上下（長押しで連続スクロール）かスティック上下で
+  選択、A 決定、B 戻る、+ 終了。タッチでも選べます
 
 ## 入れ方
 
@@ -219,7 +233,7 @@ cd tests && cc -I../source -o host_test host_test.c && ./host_test
 
 ## 履歴
 
-v0.1.0 が最初の版です（最新は v0.1.5）。
+v0.1.0 が最初の版です（最新は v0.1.6）。
 [CHANGELOG.md](CHANGELOG.md) を参照してください。
 
 ## クレジット
@@ -287,7 +301,12 @@ Features:
   never overwrite or displace a snapshot slot; an existing `*-dl`
   profile is moved aside to `<id>.old-<timestamp>`, never deleted
 - Prev-backup restore, JA/EN toggle persisted in `config.txt`,
-  D-pad + touch. Log at `/switch/hen-switcher/hen-switcher.log`
+  D-pad/stick (hold to keep scrolling) + touch. Lists scroll with a
+  scrollbar and a position indicator (e.g. 3/12); profiles are
+  color-coded and grouped by HEN family (official blue, okaihen
+  orange, SeanHeuc purple, nx2-flow green, other gray), with the
+  profile matching the live set badged and pre-selected.
+  Log at `/switch/hen-switcher/hen-switcher.log`
 
 Safety: writes are limited to `/switch/hen-switcher/` plus the
 rename-swap of `/kaihen` and `/hbmenu.nro`. Free-space check and hash

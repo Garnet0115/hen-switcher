@@ -103,6 +103,11 @@ enum StrId {
     STR_PLUGIN_DESC_SEEDSWAP_SIG,
     STR_PLUGIN_DESC_NUPVFS,
     STR_PLUGIN_DESC_ULTRAHAND,
+    STR_FAMILY_OFFICIAL,
+    STR_FAMILY_OKAIHEN,
+    STR_FAMILY_SEANHEUC,
+    STR_FAMILY_NX2FLOW,
+    STR_FAMILY_OTHER,
     STR_COUNT
 };
 
@@ -123,7 +128,7 @@ static const char* const STRINGS_JA[STR_COUNT] = {
     [STR_SNAPSHOT_MISSING] = "現在の環境は未保存です。切替の前に保存が必要です",
     [STR_SNAPSHOT_NOW] = "現在の環境を保存する",
     [STR_HINT_HOME] = "上下: 選択  A: 決定  +: 終了",
-    [STR_HINT_LIST] = "上下: 選択  A: 決定  B: 戻る",
+    [STR_HINT_LIST] = "上下/スティック: 選択  A: 決定  B: 戻る",
     [STR_HINT_BACK] = "B: 戻る",
     [STR_SELECT] = "決定",
     [STR_BACK] = "戻る",
@@ -238,6 +243,11 @@ static const char* const STRINGS_JA[STR_COUNT] = {
     [STR_PLUGIN_DESC_SEEDSWAP_SIG] = "SeedSwap が初回 HOME 追加時に自身で配置します。単体配布はありません",
     [STR_PLUGIN_DESC_NUPVFS] = "単体配布がありません。今ある nupvfs.nso を大切に保管してください",
     [STR_PLUGIN_DESC_ULTRAHAND] = "okaihen に内蔵されています。単体プラグインとしての配布はありません",
+    [STR_FAMILY_OFFICIAL] = "公式",
+    [STR_FAMILY_OKAIHEN] = "okaihen",
+    [STR_FAMILY_SEANHEUC] = "SeanHeuc",
+    [STR_FAMILY_NX2FLOW] = "nx2-flow",
+    [STR_FAMILY_OTHER] = "その他",
 };
 
 static const char* const STRINGS_EN[STR_COUNT] = {
@@ -257,7 +267,7 @@ static const char* const STRINGS_EN[STR_COUNT] = {
     [STR_SNAPSHOT_MISSING] = "Current set is NOT saved. Snapshot required before switching",
     [STR_SNAPSHOT_NOW] = "Snapshot current set",
     [STR_HINT_HOME] = "Up/Down: select  A: OK  +: exit",
-    [STR_HINT_LIST] = "Up/Down: select  A: OK  B: back",
+    [STR_HINT_LIST] = "Up/Down/stick: select  A: OK  B: back",
     [STR_HINT_BACK] = "B: back",
     [STR_SELECT] = "OK",
     [STR_BACK] = "Back",
@@ -374,6 +384,11 @@ static const char* const STRINGS_EN[STR_COUNT] = {
     [STR_PLUGIN_DESC_SEEDSWAP_SIG] = "SeedSwap places it itself on first HOME add; no standalone asset",
     [STR_PLUGIN_DESC_NUPVFS] = "No standalone distribution; keep your existing nupvfs.nso safe",
     [STR_PLUGIN_DESC_ULTRAHAND] = "Built into okaihen; no standalone plugin distribution",
+    [STR_FAMILY_OFFICIAL] = "Official",
+    [STR_FAMILY_OKAIHEN] = "okaihen",
+    [STR_FAMILY_SEANHEUC] = "SeanHeuc",
+    [STR_FAMILY_NX2FLOW] = "nx2-flow",
+    [STR_FAMILY_OTHER] = "Other",
 };
 
 #define T(id) (g_lang ? STRINGS_EN[id] : STRINGS_JA[id])

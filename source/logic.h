@@ -703,4 +703,211 @@ static inline bool plugin_layout_is_folder(const PluginLayout* layouts,
     return false;
 }
 
+// ------------------------------------------------------- list scrolling
+//
+// A selectable list longer than the screen: sel is the selected
+// index, top is the first visible index, page is how many rows fit.
+// Movement wraps around (as the fixed-size lists always did); the
+// window snaps so the selection is visible after a wrap.
+
+typedef struct {
+    int sel;
+    int top;
+} ListView;
+
+static inline void list_view_init(ListView* v) {
+    v->sel = 0;
+    v->top = 0;
+}
+
+// Keep sel inside [0, count) and top so sel is visible and the
+// window does not scroll past the end. Safe for count <= 0.
+static inline void list_view_clamp(ListView* v, int count, int page) {
+    if (page < 1)
+        page = 1;
+    if (count <= 0) {
+        v->sel = 0;
+        v->top = 0;
+        return;
+    }
+    if (v->sel < 0)
+        v->sel = 0;
+    if (v->sel >= count)
+        v->sel = count - 1;
+    if (v->top > v->sel)
+        v->top = v->sel;
+    if (v->top < v->sel - page + 1)
+        v->top = v->sel - page + 1;
+    int max_top = count > page ? count - page : 0;
+    if (v->top > max_top)
+        v->top = max_top;
+    if (v->top < 0)
+        v->top = 0;
+}
+
+// Move the selection by delta (usually +-1), wrapping at both ends.
+static inline void list_view_move(ListView* v, int count, int page,
+                                  int delta) {
+    if (count <= 0) {
+        v->sel = 0;
+        v->top = 0;
+        return;
+    }
+    int sel = (v->sel + delta) % count;
+    if (sel < 0)
+        sel += count;
+    v->sel = sel;
+    list_view_clamp(v, count, page);
+}
+
+// Scrollbar thumb geometry inside a track of track_h pixels.
+// When everything fits, the thumb fills the track.
+static inline void list_scrollbar(int count, int page, int top,
+                                  int track_h, int* thumb_y,
+                                  int* thumb_h) {
+    if (count <= page || count <= 0 || track_h <= 0) {
+        *thumb_y = 0;
+        *thumb_h = track_h > 0 ? track_h : 0;
+        return;
+    }
+    int h = track_h * page / count;
+    if (h < 24)
+        h = 24;
+    if (h > track_h)
+        h = track_h;
+    int max_top = count - page;
+    if (top < 0)
+        top = 0;
+    if (top > max_top)
+        top = max_top;
+    *thumb_h = h;
+    *thumb_y = max_top > 0 ? (track_h - h) * top / max_top : 0;
+}
+
+// --------------------------------------------------------- HEN family
+//
+// Display-only classification for color-coding and grouping the
+// profile list. Switching decisions never depend on this.
+// Enum order is the group order in the list.
+
+typedef enum {
+    FAMILY_OFFICIAL, // ouncebrew/kaihen (date-based line and 1.0.0)
+    FAMILY_OKAIHEN,
+    FAMILY_SEANHEUC, // SeanHeuc fork
+    FAMILY_NX2FLOW,  // nx2-flow modified HEN
+    FAMILY_OTHER,
+    FAMILY_COUNT,
+} HenFamily;
+
+static inline bool text_contains_ci(const char* hay, const char* needle) {
+    if (!hay || !needle || !needle[0])
+        return false;
+    size_t nlen = strlen(needle);
+    for (const char* p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nlen && p[i]) {
+            char a = p[i], b = needle[i];
+            if (a >= 'A' && a <= 'Z')
+                a = (char)(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z')
+                b = (char)(b - 'A' + 'a');
+            if (a != b)
+                break;
+            i++;
+        }
+        if (i == nlen)
+            return true;
+    }
+    return false;
+}
+
+static inline bool text_starts_ci(const char* text, const char* prefix) {
+    if (!text || !prefix)
+        return false;
+    size_t plen = strlen(prefix);
+    if (strlen(text) < plen)
+        return false;
+    for (size_t i = 0; i < plen; i++) {
+        char a = text[i], b = prefix[i];
+        if (a >= 'A' && a <= 'Z')
+            a = (char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z')
+            b = (char)(b - 'A' + 'a');
+        if (a != b)
+            return false;
+    }
+    return true;
+}
+
+// Classify a profile from its metadata. Any field may be NULL/""
+// (manual folders without profile.txt). has_nupvfs: the manifest
+// contains the okaihen-only nupvfs plugin (flat or folder form) —
+// the same signal guess_current_env() uses for the live set, so a
+// snapshot of an okaihen set reads as okaihen whatever slot it was
+// saved into. Overlay names are checked before base-repo names
+// because e.g. an okaihen download's base text mentions both
+// ouncebrew/kaihen and okaihen.
+static inline HenFamily family_classify(const char* id, const char* source,
+                                        const char* base, const char* name,
+                                        bool has_nupvfs) {
+    // A download source is authoritative.
+    if (source && text_starts_ci(source, "download:")) {
+        if (text_contains_ci(source, "okaihen"))
+            return FAMILY_OKAIHEN;
+        if (text_contains_ci(source, "nx2-flow") ||
+            text_contains_ci(source, "nx2flow"))
+            return FAMILY_NX2FLOW;
+        if (text_contains_ci(source, "seanheuc"))
+            return FAMILY_SEANHEUC;
+        if (text_contains_ci(source, "ouncebrew"))
+            return FAMILY_OFFICIAL;
+    }
+    if (has_nupvfs)
+        return FAMILY_OKAIHEN;
+    // Profile id / snapshot slot name (official, official-dl,
+    // official100-dl, okaihen, okaihen-dl, seanheuc-dl, nx2flow,
+    // nx2flow-dl, plus moved-aside *.old-* copies of those).
+    if (id) {
+        if (text_starts_ci(id, "okaihen"))
+            return FAMILY_OKAIHEN;
+        if (text_starts_ci(id, "nx2flow") || text_starts_ci(id, "nx2-flow"))
+            return FAMILY_NX2FLOW;
+        if (text_starts_ci(id, "seanheuc"))
+            return FAMILY_SEANHEUC;
+        if (text_starts_ci(id, "official"))
+            return FAMILY_OFFICIAL;
+    }
+    if (base) {
+        if (text_contains_ci(base, "okaihen"))
+            return FAMILY_OKAIHEN;
+        if (text_contains_ci(base, "nx2-flow") ||
+            text_contains_ci(base, "nx2flow"))
+            return FAMILY_NX2FLOW;
+        if (text_contains_ci(base, "seanheuc"))
+            return FAMILY_SEANHEUC;
+        if (text_contains_ci(base, "ouncebrew"))
+            return FAMILY_OFFICIAL;
+    }
+    if (name) {
+        if (text_contains_ci(name, "okaihen"))
+            return FAMILY_OKAIHEN;
+        if (text_contains_ci(name, "nx2-flow") ||
+            text_contains_ci(name, "nx2flow"))
+            return FAMILY_NX2FLOW;
+        if (text_contains_ci(name, "seanheuc"))
+            return FAMILY_SEANHEUC;
+        if (text_contains_ci(name, "official"))
+            return FAMILY_OFFICIAL;
+    }
+    return FAMILY_OTHER;
+}
+
+// Group order for the profile list: family first, then id.
+static inline int family_order_cmp(HenFamily fa, const char* ida,
+                                   HenFamily fb, const char* idb) {
+    if (fa != fb)
+        return fa < fb ? -1 : 1;
+    return strcmp(ida ? ida : "", idb ? idb : "");
+}
+
 #endif // HEN_SWITCHER_LOGIC_H

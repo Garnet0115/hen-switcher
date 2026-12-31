@@ -337,6 +337,130 @@ static void test_plugin_download(void) {
     CHECK(!plugin_layout_is_folder(flat, 0));
 }
 
+static void test_list_view(void) {
+    ListView v;
+    list_view_init(&v);
+    CHECK(v.sel == 0 && v.top == 0);
+    // Empty and single-page lists never scroll.
+    list_view_move(&v, 0, 6, 1);
+    CHECK(v.sel == 0 && v.top == 0);
+    list_view_move(&v, 4, 6, 1);
+    CHECK(v.sel == 1 && v.top == 0);
+    list_view_move(&v, 4, 6, -1);
+    CHECK(v.sel == 0 && v.top == 0);
+    // Wrap up from the top lands on the last item, window snapped.
+    list_view_move(&v, 12, 6, -1);
+    CHECK(v.sel == 11 && v.top == 6);
+    // Wrap down from the bottom returns to the top.
+    list_view_move(&v, 12, 6, 1);
+    CHECK(v.sel == 0 && v.top == 0);
+    // Walking down scrolls only once the selection leaves the page.
+    for (int i = 0; i < 5; i++)
+        list_view_move(&v, 12, 6, 1);
+    CHECK(v.sel == 5 && v.top == 0);
+    list_view_move(&v, 12, 6, 1);
+    CHECK(v.sel == 6 && v.top == 1);
+    for (int i = 0; i < 5; i++)
+        list_view_move(&v, 12, 6, 1);
+    CHECK(v.sel == 11 && v.top == 6);
+    // Walking back up keeps the window until the top edge.
+    for (int i = 0; i < 5; i++)
+        list_view_move(&v, 12, 6, -1);
+    CHECK(v.sel == 6 && v.top == 6);
+    list_view_move(&v, 12, 6, -1);
+    CHECK(v.sel == 5 && v.top == 5);
+    // Clamp after the list shrinks under the selection.
+    v.sel = 11;
+    v.top = 6;
+    list_view_clamp(&v, 8, 6);
+    CHECK(v.sel == 7 && v.top == 2);
+    list_view_clamp(&v, 3, 6);
+    CHECK(v.sel == 2 && v.top == 0);
+    list_view_clamp(&v, 0, 6);
+    CHECK(v.sel == 0 && v.top == 0);
+    // Scrollbar geometry.
+    int ty, th;
+    list_scrollbar(4, 6, 0, 600, &ty, &th);
+    CHECK(ty == 0 && th == 600); // fits: full track
+    list_scrollbar(12, 6, 0, 600, &ty, &th);
+    CHECK(th == 300 && ty == 0);
+    list_scrollbar(12, 6, 6, 600, &ty, &th);
+    CHECK(th == 300 && ty == 300); // bottom: thumb at track end
+    list_scrollbar(12, 6, 3, 600, &ty, &th);
+    CHECK(ty == 150);
+    list_scrollbar(100, 6, 94, 600, &ty, &th);
+    CHECK(th == 36 && ty == 564);
+    list_scrollbar(1000, 6, 0, 600, &ty, &th);
+    CHECK(th == 24); // minimum thumb
+}
+
+static void test_family(void) {
+    // Downloaded profiles: source is authoritative.
+    CHECK(family_classify("official-dl",
+                          "download:github.com/ouncebrew/kaihen",
+                          "ouncebrew/kaihen 20261201.1",
+                          "Official kaiHEN 20261201.1 (download)",
+                          false) == FAMILY_OFFICIAL);
+    CHECK(family_classify("official100-dl",
+                          "download:github.com/ouncebrew/kaihen",
+                          "ouncebrew/kaihen 1.0.0",
+                          "Official kaiHEN 1.0.0 (download)",
+                          false) == FAMILY_OFFICIAL);
+    CHECK(family_classify("seanheuc-dl",
+                          "download:github.com/SeanHeuc/kaihen",
+                          "SeanHeuc/kaihen 20261219.1",
+                          "SeanHeuc kaiHEN fork (download)",
+                          false) == FAMILY_SEANHEUC);
+    // okaihen base text mentions ouncebrew too; overlay must win.
+    CHECK(family_classify(
+              "okaihen-dl",
+              "download:github.com/Doofenshmirtz-Homebrew-Incorporated/"
+              "okaihen",
+              "ouncebrew/kaihen 20261201.1 + "
+              "Doofenshmirtz-Homebrew-Incorporated/okaihen v2.0.0",
+              "okaihen (download)", false) == FAMILY_OKAIHEN);
+    // nx2-flow base is the SeanHeuc fork; overlay must win.
+    CHECK(family_classify("nx2flow-dl",
+                          "download:github.com/Olmectron/nx2-flow",
+                          "SeanHeuc/kaihen 20261219.1 + "
+                          "Olmectron/nx2-flow 0.8.2",
+                          "nx2-flow modified HEN (download)",
+                          false) == FAMILY_NX2FLOW);
+    // Snapshots: slot id, unless nupvfs says the set is okaihen.
+    CHECK(family_classify("okaihen", "snapshot", "snapshot of live set",
+                          "okaihen (snapshot)", true) == FAMILY_OKAIHEN);
+    CHECK(family_classify("official", "snapshot", "snapshot of live set",
+                          "official (snapshot)", true) == FAMILY_OKAIHEN);
+    CHECK(family_classify("official", "snapshot", "snapshot of live set",
+                          "official (snapshot)", false) ==
+          FAMILY_OFFICIAL);
+    CHECK(family_classify("nx2flow", "snapshot", "snapshot of live set",
+                          "nx2flow (snapshot)", false) == FAMILY_NX2FLOW);
+    // Moved-aside copies keep their family.
+    CHECK(family_classify("okaihen-dl.old-20261230-120000", "download:x",
+                          "", "", false) == FAMILY_OKAIHEN);
+    CHECK(family_classify("official-dl.old-20261230-120000", NULL, NULL,
+                          NULL, false) == FAMILY_OFFICIAL);
+    // Manual folders: id/name hints, else other.
+    CHECK(family_classify("my-backup", "manual", "", "my-backup",
+                          false) == FAMILY_OTHER);
+    CHECK(family_classify("test1", "manual", "", "SeanHeuc test",
+                          false) == FAMILY_SEANHEUC);
+    CHECK(family_classify(NULL, NULL, NULL, NULL, false) == FAMILY_OTHER);
+    // Group order: family first, then id.
+    CHECK(family_order_cmp(FAMILY_OFFICIAL, "official100-dl",
+                           FAMILY_OKAIHEN, "okaihen") < 0);
+    CHECK(family_order_cmp(FAMILY_OKAIHEN, "okaihen", FAMILY_SEANHEUC,
+                           "seanheuc-dl") < 0);
+    CHECK(family_order_cmp(FAMILY_SEANHEUC, "seanheuc-dl",
+                           FAMILY_NX2FLOW, "nx2flow") < 0);
+    CHECK(family_order_cmp(FAMILY_NX2FLOW, "nx2flow", FAMILY_OTHER,
+                           "aaa") < 0);
+    CHECK(family_order_cmp(FAMILY_OKAIHEN, "okaihen-dl", FAMILY_OKAIHEN,
+                           "okaihen") > 0);
+    CHECK(family_order_cmp(FAMILY_OTHER, "aaa", FAMILY_OTHER, "aaa") == 0);
+}
+
 int main(void) {
     test_hash();
     test_manifest();
@@ -347,6 +471,8 @@ int main(void) {
     test_required();
     test_json();
     test_plugin_download();
+    test_list_view();
+    test_family();
     if (failures) {
         printf("%d failure(s)\n", failures);
         return 1;

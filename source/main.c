@@ -1,4 +1,4 @@
-// hen-switcher v0.1.5 - kaiHEN / okaihen profile switcher + plugin
+// hen-switcher v0.1.6 - kaiHEN / okaihen profile switcher + plugin
 // manager for Switch 2 (23.0.1, kaiHEN via Civ7 autoloader).
 // Author: Muse feat.Garnet. Prototype for hardware test.
 //
@@ -70,7 +70,7 @@
 static int g_lang = 0; // 0 = Japanese, 1 = English
 #include "strings.h"
 
-#define APP_VERSION "0.1.5"
+#define APP_VERSION "0.1.6"
 #define BASE_DIR "sdmc:/switch/hen-switcher"
 #define PROFILES_DIR BASE_DIR "/profiles"
 #define CONFIG_PATH BASE_DIR "/config.txt"
@@ -1013,6 +1013,7 @@ typedef struct {
     bool meta_ok;      // profile.txt parsed
     bool switchable;   // required files present in manifest
     char missing[128];
+    HenFamily family;  // display grouping/color only
 } Profile;
 
 static Profile g_profiles[MAX_PROFILES];
@@ -1063,13 +1064,23 @@ static void profiles_scan(void) {
             snprintf(p->meta.name, sizeof(p->meta.name), "%s", p->id);
         p->switchable = manifest_has_required(&p->meta.manifest, p->missing,
                                               sizeof(p->missing));
+        bool has_nupvfs =
+            manifest_find(&p->meta.manifest,
+                          "kaihen/plugins/nupvfs.nso") != NULL ||
+            manifest_find(&p->meta.manifest,
+                          "kaihen/plugins/nupvfs/nupvfs.nso") != NULL;
+        p->family = family_classify(p->id, p->meta.source, p->meta.base,
+                                    p->meta.name, has_nupvfs);
         g_profile_count++;
     }
     closedir(d);
-    // Sort by id for a stable list.
+    // Group by HEN family (official, okaihen, SeanHeuc, nx2-flow,
+    // other), then by id, so the list reads in family blocks.
     for (int i = 0; i < g_profile_count; i++)
         for (int j = i + 1; j < g_profile_count; j++)
-            if (strcmp(g_profiles[j].id, g_profiles[i].id) < 0) {
+            if (family_order_cmp(g_profiles[j].family, g_profiles[j].id,
+                                 g_profiles[i].family,
+                                 g_profiles[i].id) < 0) {
                 static Profile tmp;
                 tmp = g_profiles[i];
                 g_profiles[i] = g_profiles[j];
@@ -1609,6 +1620,7 @@ typedef struct {
     const char* overlay_repo; // NULL for official
     ZipKind overlay_kind;
     const char* base_pin; // pinned base release tag, NULL = latest
+    HenFamily family;     // color-coding in the download list
     // Fetched latest info:
     bool fetched;
     char base_tag[96];
@@ -1632,16 +1644,17 @@ typedef struct {
 // release it was built against, not 1.0.0.
 static HenSource g_sources[] = {
     {"official-dl", "Official kaiHEN 20261201.1 (download)",
-     "ouncebrew/kaihen", NULL, ZIP_KIND_BASE, "20261201.1"},
+     "ouncebrew/kaihen", NULL, ZIP_KIND_BASE, "20261201.1",
+     FAMILY_OFFICIAL},
     {"official100-dl", "Official kaiHEN 1.0.0 (download)",
-     "ouncebrew/kaihen", NULL, ZIP_KIND_BASE, "1.0.0"},
+     "ouncebrew/kaihen", NULL, ZIP_KIND_BASE, "1.0.0", FAMILY_OFFICIAL},
     {"seanheuc-dl", "SeanHeuc kaiHEN fork (download)", "SeanHeuc/kaihen",
-     NULL, ZIP_KIND_BASE, NULL},
+     NULL, ZIP_KIND_BASE, NULL, FAMILY_SEANHEUC},
     {"okaihen-dl", "okaihen (download)", "ouncebrew/kaihen",
      "Doofenshmirtz-Homebrew-Incorporated/okaihen", ZIP_KIND_OKAIHEN,
-     "20261201.1"},
+     "20261201.1", FAMILY_OKAIHEN},
     {"nx2flow-dl", "nx2-flow modified HEN (download)", "SeanHeuc/kaihen",
-     "Olmectron/nx2-flow", ZIP_KIND_FORK, NULL},
+     "Olmectron/nx2-flow", ZIP_KIND_FORK, NULL, FAMILY_NX2FLOW},
 };
 #define SOURCE_COUNT ((int)(sizeof(g_sources) / sizeof(g_sources[0])))
 
@@ -2252,6 +2265,7 @@ static PadState g_pad;
 
 typedef struct {
     u64 down;
+    int nav_dir; // -1 up / +1 down: d-pad or stick, with hold repeat
     bool tapped;
     int tap_x, tap_y;
 } GuiInput;
@@ -2260,6 +2274,41 @@ static GuiInput gui_poll(void) {
     GuiInput in = {0};
     padUpdate(&g_pad);
     in.down = padGetButtonsDown(&g_pad);
+    // List navigation: d-pad held or either stick pushed past the
+    // threshold moves once immediately, then repeats while held
+    // (after a short delay), so long lists can be scrolled through.
+    {
+        u64 held = padGetButtons(&g_pad);
+        int dir = 0;
+        if (held & HidNpadButton_Up)
+            dir = -1;
+        else if (held & HidNpadButton_Down)
+            dir = 1;
+        if (dir == 0) {
+            for (int i = 0; i < 2 && dir == 0; i++) {
+                HidAnalogStickState st = padGetStickPos(&g_pad, i);
+                if (st.y > 16000)
+                    dir = -1;
+                else if (st.y < -16000)
+                    dir = 1;
+            }
+        }
+        static int nav_prev_dir = 0;
+        static int nav_held_frames = 0;
+        if (dir == 0) {
+            nav_prev_dir = 0;
+            nav_held_frames = 0;
+        } else if (dir != nav_prev_dir) {
+            nav_prev_dir = dir;
+            nav_held_frames = 0;
+            in.nav_dir = dir;
+        } else {
+            nav_held_frames++;
+            if (nav_held_frames >= 20 &&
+                (nav_held_frames - 20) % 5 == 0)
+                in.nav_dir = dir;
+        }
+    }
     static bool touch_active = false;
     static int touch_x = 0, touch_y = 0;
     HidTouchScreenState ts;
@@ -2323,22 +2372,94 @@ static void gui_footer(const char* hint) {
     gui_text(120, GUI_H - 64, 26, COL_FAINT, hint);
 }
 
-// One selectable row card. Returns its rect via out params if given.
-static void gui_row(int x, int y, int w, int h, bool selected,
-                    const char* title, const char* sub, const char* badge,
-                    uint32_t badge_color) {
+// HEN family colors/tags for profile and download rows:
+// official blue, okaihen orange, SeanHeuc purple, nx2-flow green,
+// other gray.
+static uint32_t family_color(HenFamily f) {
+    switch (f) {
+    case FAMILY_OFFICIAL: return COL_BLUE;
+    case FAMILY_OKAIHEN: return COL_ORANGE;
+    case FAMILY_SEANHEUC: return COL_PURPLE;
+    case FAMILY_NX2FLOW: return COL_GREEN;
+    default: return COL_GRAY;
+    }
+}
+
+static const char* family_tag(HenFamily f) {
+    switch (f) {
+    case FAMILY_OFFICIAL: return T(STR_FAMILY_OFFICIAL);
+    case FAMILY_OKAIHEN: return T(STR_FAMILY_OKAIHEN);
+    case FAMILY_SEANHEUC: return T(STR_FAMILY_SEANHEUC);
+    case FAMILY_NX2FLOW: return T(STR_FAMILY_NX2FLOW);
+    default: return T(STR_FAMILY_OTHER);
+    }
+}
+
+// One selectable row card. fam_color != 0 draws a family color bar
+// at the left edge; fam_tag (if given) is a small family pill on
+// the right, before the status badge.
+static void gui_row_ex(int x, int y, int w, int h, bool selected,
+                       const char* title, const char* sub,
+                       const char* badge, uint32_t badge_color,
+                       uint32_t fam_color, const char* fam_tag) {
     gui_round_rect(x, y, w, h, 18, selected ? COL_CARD_HI : COL_CARD);
     if (selected)
         gui_round_outline(x, y, w, h, 18, COL_ACCENT2);
-    gui_text_clip(x + 36, y + (sub ? 14 : (h - 34) / 2), 34, COL_TEXT, title,
-                  w - 360);
-    if (sub)
-        gui_text_clip(x + 36, y + 56, 26, COL_SUB, sub, w - 360);
-    if (badge) {
-        int bw = gui_text_width(badge, 26) + 36;
-        gui_badge(x + w - bw - 28, y + (h - 42) / 2, badge, badge_color,
-                  COL_WHITE);
+    int tx = x + 36;
+    if (fam_color) {
+        gui_round_rect(x + 16, y + 14, 12, h - 28, 6, fam_color);
+        tx = x + 52;
     }
+    int badge_w = badge ? gui_text_width(badge, 26) + 36 : 0;
+    int tag_w = fam_tag ? gui_text_width(fam_tag, 26) + 36 : 0;
+    int reserve = 28 + (badge_w ? badge_w + 16 : 0) +
+                  (tag_w ? tag_w + 12 : 0);
+    if (reserve < 360)
+        reserve = 360;
+    int clip_w = x + w - reserve - tx;
+    gui_text_clip(tx, y + (sub ? 14 : (h - 34) / 2), 34, COL_TEXT, title,
+                  clip_w);
+    if (sub)
+        gui_text_clip(tx, y + 56, 26, COL_SUB, sub, clip_w);
+    int rx = x + w - 28;
+    if (badge) {
+        gui_badge(rx - badge_w, y + (h - 42) / 2, badge, badge_color,
+                  COL_WHITE);
+        rx -= badge_w + 12;
+    }
+    if (fam_tag)
+        gui_badge(rx - tag_w, y + (h - 42) / 2, fam_tag, fam_color,
+                  COL_WHITE);
+}
+
+static void gui_row(int x, int y, int w, int h, bool selected,
+                    const char* title, const char* sub, const char* badge,
+                    uint32_t badge_color) {
+    gui_row_ex(x, y, w, h, selected, title, sub, badge, badge_color, 0,
+               NULL);
+}
+
+// Scrollbar at the right of a list area (rows end at x=1800).
+// Drawn only when the list overflows its page.
+static void gui_list_scrollbar(int y, int h, int count, int page,
+                               int top) {
+    if (count <= page)
+        return;
+    int tx = 1824, tw = 10;
+    gui_round_rect(tx, y, tw, h, tw / 2, COL_LINE);
+    int thumb_y, thumb_h;
+    list_scrollbar(count, page, top, h, &thumb_y, &thumb_h);
+    gui_round_rect(tx, y + thumb_y, tw, thumb_h, tw / 2, COL_SUB);
+}
+
+// "3/12" position indicator, right-aligned on the title line.
+static void gui_list_position(int count, int sel) {
+    if (count <= 0)
+        return;
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%d/%d", sel + 1, count);
+    int tw = gui_text_width(buf, 30);
+    gui_text(1800 - tw, 194, 30, COL_FAINT, buf);
 }
 
 // Modal message; A/B/tap dismisses.
@@ -2462,10 +2583,8 @@ static void screen_snapshot(void) {
         GuiInput in = gui_poll();
         if (in.down & HidNpadButton_B)
             return;
-        if (in.down & HidNpadButton_Up)
-            sel = (sel + 2) % 3;
-        if (in.down & HidNpadButton_Down)
-            sel = (sel + 1) % 3;
+        if (in.nav_dir)
+            sel = (sel + in.nav_dir + 3) % 3;
         int chosen = -1;
         if (in.down & HidNpadButton_A)
             chosen = sel;
@@ -2475,14 +2594,18 @@ static void screen_snapshot(void) {
         gui_text(120, 190, 38, COL_TEXT, T(STR_SNAPSHOT_PICK_TITLE));
         gui_text_wrap(120, 248, 28, COL_SUB, T(STR_SNAPSHOT_PICK_BODY), 1680,
                       40, 3);
+        static const HenFamily slot_families[3] = {
+            FAMILY_OKAIHEN, FAMILY_OFFICIAL, FAMILY_NX2FLOW};
         for (int i = 0; i < 3; i++) {
             int y = 400 + i * 118;
             bool exists = false;
             for (int j = 0; j < g_profile_count; j++)
                 if (strcmp(g_profiles[j].id, slots[i]) == 0)
                     exists = true;
-            gui_row(120, y, 1680, 100, i == sel, slots[i], NULL,
-                    exists ? T(STR_SNAPSHOT_EXISTS) : NULL, COL_AMBER);
+            gui_row_ex(120, y, 1680, 100, i == sel, slots[i], NULL,
+                       exists ? T(STR_SNAPSHOT_EXISTS) : NULL, COL_AMBER,
+                       family_color(slot_families[i]),
+                       family_tag(slot_families[i]));
             if (tap_in(&in, 120, y, 1680, 100))
                 chosen = i;
         }
@@ -2549,18 +2672,26 @@ static void screen_switch_done(void) {
     }
 }
 
-// Read-only plugin list of a profile.
+// Read-only plugin list of a profile (scrollable, no selection).
 static void screen_profile_plugins(const Profile* p) {
     char kaihen_dir[512];
     snprintf(kaihen_dir, sizeof(kaihen_dir), "%s/kaihen", p->dir);
     static PluginInfo plugins[MAX_PLUGINS];
     int count = plugins_scan(kaihen_dir, plugins, MAX_PLUGINS);
+    const int page = 8;
+    int top = 0;
     for (;;) {
         if (!appletMainLoop())
             return;
         GuiInput in = gui_poll();
         if (in.down & (HidNpadButton_B | HidNpadButton_A) || in.tapped)
             return;
+        int max_top = count > page ? count - page : 0;
+        top += in.nav_dir;
+        if (top < 0)
+            top = 0;
+        if (top > max_top)
+            top = max_top;
         if (!gui_begin())
             continue;
         gui_background();
@@ -2568,36 +2699,49 @@ static void screen_profile_plugins(const Profile* p) {
         snprintf(title, sizeof(title), "%s: %s", T(STR_PROFILE_PLUGINS_TITLE),
                  p->id);
         gui_text(120, 190, 38, COL_TEXT, title);
+        if (count > 0) {
+            char pos[32];
+            int last = top + page < count ? top + page : count;
+            snprintf(pos, sizeof(pos), "%d-%d/%d", top + 1, last, count);
+            gui_text(1800 - gui_text_width(pos, 30), 194, 30, COL_FAINT,
+                     pos);
+        }
         if (count == 0)
             gui_text(120, 280, 30, COL_SUB, T(STR_NO_PLUGINS));
-        for (int i = 0; i < count && i < 8; i++) {
+        for (int i = top; i < count && i < top + page; i++) {
             char sub[320];
             snprintf(sub, sizeof(sub), "%s  %s",
                      plugins[i].layout == PLUGIN_FOLDER ? "folder" : "flat",
                      plugins[i].rel);
-            gui_row(120, 270 + i * 96, 1680, 84, false, plugins[i].name, sub,
+            gui_row(120, 270 + (i - top) * 96, 1680, 84, false,
+                    plugins[i].name, sub,
                     plugins[i].enabled ? T(STR_PLUGIN_ON) : T(STR_PLUGIN_OFF),
                     plugins[i].enabled ? COL_GREEN : COL_FAINT);
         }
+        gui_list_scrollbar(270, page * 96 - 12, count, page, top);
         gui_footer(T(STR_HINT_BACK));
         gui_end();
     }
 }
 
 static void screen_profiles(void) {
-    int sel = 0;
+    const int page = 6;
+    ListView view;
+    list_view_init(&view);
+    // Start on the profile matching the live set, if any.
+    if (g_current_match >= 0)
+        view.sel = g_current_match;
+    list_view_clamp(&view, g_profile_count, page);
     for (;;) {
         if (!appletMainLoop())
             return;
         GuiInput in = gui_poll();
         if (in.down & HidNpadButton_B)
             return;
-        if (g_profile_count > 0) {
-            if (in.down & HidNpadButton_Up)
-                sel = (sel + g_profile_count - 1) % g_profile_count;
-            if (in.down & HidNpadButton_Down)
-                sel = (sel + 1) % g_profile_count;
-        }
+        if (in.nav_dir)
+            list_view_move(&view, g_profile_count, page, in.nav_dir);
+        list_view_clamp(&view, g_profile_count, page);
+        int sel = view.sel;
         int chosen = -1;
         bool view_plugins = false;
         if (in.down & HidNpadButton_A)
@@ -2606,13 +2750,16 @@ static void screen_profiles(void) {
             view_plugins = true;
         if (in.down & HidNpadButton_Y) {
             screen_snapshot();
-            sel = 0;
+            list_view_init(&view);
+            if (g_current_match >= 0)
+                view.sel = g_current_match;
             continue;
         }
         if (!gui_begin())
             continue;
         gui_background();
         gui_text(120, 190, 38, COL_TEXT, T(STR_PROFILES_TITLE));
+        gui_list_position(g_profile_count, sel);
         char hint[256];
         snprintf(hint, sizeof(hint), "%s   X: %s   Y: %s", T(STR_HINT_LIST),
                  T(STR_MENU_PLUGINS), T(STR_SNAPSHOT_NOW));
@@ -2620,7 +2767,8 @@ static void screen_profiles(void) {
             gui_text_wrap(120, 280, 30, COL_AMBER, T(STR_NO_PROFILES), 1680,
                           44, 3);
         }
-        for (int i = 0; i < g_profile_count && i < 6; i++) {
+        for (int i = view.top;
+             i < g_profile_count && i < view.top + page; i++) {
             const Profile* p = &g_profiles[i];
             char sub[512];
             snprintf(sub, sizeof(sub), "%s  /  %d %s  %.1f MB  %s: %s",
@@ -2639,12 +2787,15 @@ static void screen_profiles(void) {
             } else {
                 badge = T(STR_PROFILE_SWITCHABLE);
             }
-            int y = 270 + i * 118;
-            gui_row(120, y, 1680, 102, i == sel, p->meta.name, sub, badge,
-                    badge_color);
+            int y = 270 + (i - view.top) * 118;
+            gui_row_ex(120, y, 1680, 102, i == sel, p->meta.name, sub,
+                       badge, badge_color, family_color(p->family),
+                       family_tag(p->family));
             if (tap_in(&in, 120, y, 1680, 102))
                 chosen = i;
         }
+        gui_list_scrollbar(270, page * 118 - 16, g_profile_count, page,
+                           view.top);
         gui_footer(hint);
         gui_end();
 
@@ -2692,23 +2843,21 @@ static void screen_profiles(void) {
 }
 
 static void screen_plugins(void) {
-    int sel = 0;
+    const int page = 5;
+    ListView view;
+    list_view_init(&view);
     for (;;) {
         static PluginInfo plugins[MAX_PLUGINS];
         int count = plugins_scan(LIVE_KAIHEN, plugins, MAX_PLUGINS);
-        if (sel >= count)
-            sel = count > 0 ? count - 1 : 0;
+        list_view_clamp(&view, count, page);
         if (!appletMainLoop())
             return;
         GuiInput in = gui_poll();
         if (in.down & HidNpadButton_B)
             return;
-        if (count > 0) {
-            if (in.down & HidNpadButton_Up)
-                sel = (sel + count - 1) % count;
-            if (in.down & HidNpadButton_Down)
-                sel = (sel + 1) % count;
-        }
+        if (in.nav_dir)
+            list_view_move(&view, count, page, in.nav_dir);
+        int sel = view.sel;
         int chosen = -1;
         if ((in.down & HidNpadButton_A) && count > 0)
             chosen = sel;
@@ -2716,11 +2865,12 @@ static void screen_plugins(void) {
             continue;
         gui_background();
         gui_text(120, 190, 38, COL_TEXT, T(STR_PLUGINS_TITLE));
+        gui_list_position(count, sel);
         gui_text_wrap(120, 246, 26, COL_AMBER, T(STR_PLUGINS_WARN), 1680, 36,
                       4);
         if (count == 0)
             gui_text(120, 420, 30, COL_SUB, T(STR_NO_PLUGINS));
-        for (int i = 0; i < count && i < 5; i++) {
+        for (int i = view.top; i < count && i < view.top + page; i++) {
             char sub[320];
             snprintf(sub, sizeof(sub), "%s  kaihen/%s",
                      plugins[i].layout == PLUGIN_FOLDER
@@ -2734,12 +2884,13 @@ static void screen_plugins(void) {
             uint32_t color = plugins[i].layout == PLUGIN_OTHER
                                  ? COL_AMBER
                                  : plugins[i].enabled ? COL_GREEN : COL_FAINT;
-            int y = 420 + i * 100;
+            int y = 420 + (i - view.top) * 100;
             gui_row(120, y, 1680, 88, i == sel, plugins[i].name, sub, badge,
                     color);
             if (tap_in(&in, 120, y, 1680, 88))
                 chosen = i;
         }
+        gui_list_scrollbar(420, page * 100 - 12, count, page, view.top);
         gui_footer(T(STR_HINT_LIST));
         gui_end();
         if (chosen >= 0) {
@@ -2755,7 +2906,9 @@ static void screen_plugins(void) {
 }
 
 static void screen_download(void) {
-    int sel = 0;
+    const int page = 5;
+    ListView view;
+    list_view_init(&view);
     bool fetched_all = false;
     for (;;) {
         if (!appletMainLoop())
@@ -2772,10 +2925,9 @@ static void screen_download(void) {
         GuiInput in = gui_poll();
         if (in.down & HidNpadButton_B)
             return;
-        if (in.down & HidNpadButton_Up)
-            sel = (sel + SOURCE_COUNT - 1) % SOURCE_COUNT;
-        if (in.down & HidNpadButton_Down)
-            sel = (sel + 1) % SOURCE_COUNT;
+        if (in.nav_dir)
+            list_view_move(&view, SOURCE_COUNT, page, in.nav_dir);
+        int sel = view.sel;
         int chosen = -1;
         if (in.down & HidNpadButton_A)
             chosen = sel;
@@ -2783,6 +2935,7 @@ static void screen_download(void) {
             continue;
         gui_background();
         gui_text(120, 190, 38, COL_TEXT, T(STR_DOWNLOAD_TITLE));
+        gui_list_position(SOURCE_COUNT, sel);
         gui_text_wrap(120, 246, 26, COL_AMBER, T(STR_DOWNLOAD_NOTE), 1680, 36,
                       3);
         static const int name_ids[5] = {STR_SRC_OFFICIAL,
@@ -2794,7 +2947,8 @@ static void screen_download(void) {
                                         STR_SRC_SEANHEUC_DESC,
                                         STR_SRC_OKAIHEN_DESC,
                                         STR_SRC_NX2FLOW_DESC};
-        for (int i = 0; i < SOURCE_COUNT; i++) {
+        for (int i = view.top;
+             i < SOURCE_COUNT && i < view.top + page; i++) {
             HenSource* s = &g_sources[i];
             char sub[640];
             if (s->fetched) {
@@ -2814,12 +2968,15 @@ static void screen_download(void) {
                 snprintf(sub, sizeof(sub), "%s / %s", T(desc_ids[i]),
                          s->fetch_err);
             }
-            int y = 370 + i * 122;
-            gui_row(120, y, 1680, 108, i == sel, T(name_ids[i]), sub,
-                    s->fetched ? s->profile_id : NULL, COL_BLUE);
+            int y = 370 + (i - view.top) * 122;
+            gui_row_ex(120, y, 1680, 108, i == sel, T(name_ids[i]), sub,
+                       s->fetched ? s->profile_id : NULL, COL_BLUE,
+                       family_color(s->family), family_tag(s->family));
             if (tap_in(&in, 120, y, 1680, 108))
                 chosen = i;
         }
+        gui_list_scrollbar(370, page * 122 - 14, SOURCE_COUNT, page,
+                           view.top);
         gui_footer(T(STR_HINT_LIST));
         gui_end();
         if (chosen >= 0) {
@@ -2861,17 +3018,19 @@ static void screen_download(void) {
 // -1 for cancel.
 static int screen_plugin_target(void) {
     int total = g_profile_count + 1;
-    int sel = 0;
+    const int page = 7;
+    ListView view;
+    list_view_init(&view);
     for (;;) {
         if (!appletMainLoop())
             return -1;
         GuiInput in = gui_poll();
         if (in.down & HidNpadButton_B)
             return -1;
-        if (in.down & HidNpadButton_Up)
-            sel = (sel + total - 1) % total;
-        if (in.down & HidNpadButton_Down)
-            sel = (sel + 1) % total;
+        if (in.nav_dir)
+            list_view_move(&view, total, page, in.nav_dir);
+        list_view_clamp(&view, total, page);
+        int sel = view.sel;
         int chosen = -1;
         if (in.down & HidNpadButton_A)
             chosen = sel;
@@ -2879,21 +3038,26 @@ static int screen_plugin_target(void) {
             continue;
         gui_background();
         gui_text(120, 190, 38, COL_TEXT, T(STR_PLUGIN_TARGET_TITLE));
-        for (int i = 0; i < total && i < 7; i++) {
-            int y = 270 + i * 100;
+        gui_list_position(total, sel);
+        for (int i = view.top; i < total && i < view.top + page; i++) {
+            int y = 270 + (i - view.top) * 100;
             if (i < g_profile_count) {
-                gui_row(120, y, 1680, 88, i == sel,
-                        g_profiles[i].meta.name, g_profiles[i].id,
-                        i == g_current_match ? T(STR_MATCHES_CURRENT)
-                                             : NULL,
-                        COL_BLUE);
+                gui_row_ex(120, y, 1680, 88, i == sel,
+                           g_profiles[i].meta.name, g_profiles[i].id,
+                           i == g_current_match ? T(STR_MATCHES_CURRENT)
+                                                : NULL,
+                           COL_BLUE, family_color(g_profiles[i].family),
+                           family_tag(g_profiles[i].family));
             } else {
-                gui_row(120, y, 1680, 88, i == sel,
-                        T(STR_PLUGIN_TARGET_LIVE), NULL, NULL, COL_AMBER);
+                // Live set: amber bar, no family tag (unknown mix).
+                gui_row_ex(120, y, 1680, 88, i == sel,
+                           T(STR_PLUGIN_TARGET_LIVE), NULL, NULL,
+                           COL_AMBER, COL_AMBER, NULL);
             }
             if (tap_in(&in, 120, y, 1680, 88))
                 chosen = i;
         }
+        gui_list_scrollbar(270, page * 100 - 12, total, page, view.top);
         gui_footer(T(STR_HINT_LIST));
         gui_end();
         if (chosen >= 0)
@@ -2902,7 +3066,9 @@ static int screen_plugin_target(void) {
 }
 
 static void screen_plugin_download(void) {
-    int sel = 0;
+    const int page = 6;
+    ListView view;
+    list_view_init(&view);
     bool fetched_all = false;
     for (;;) {
         if (!appletMainLoop())
@@ -2919,10 +3085,9 @@ static void screen_plugin_download(void) {
         GuiInput in = gui_poll();
         if (in.down & HidNpadButton_B)
             return;
-        if (in.down & HidNpadButton_Up)
-            sel = (sel + PLUGIN_SOURCE_COUNT - 1) % PLUGIN_SOURCE_COUNT;
-        if (in.down & HidNpadButton_Down)
-            sel = (sel + 1) % PLUGIN_SOURCE_COUNT;
+        if (in.nav_dir)
+            list_view_move(&view, PLUGIN_SOURCE_COUNT, page, in.nav_dir);
+        int sel = view.sel;
         int chosen = -1;
         if (in.down & HidNpadButton_A)
             chosen = sel;
@@ -2930,9 +3095,11 @@ static void screen_plugin_download(void) {
             continue;
         gui_background();
         gui_text(120, 190, 38, COL_TEXT, T(STR_PLUGIN_DL_TITLE));
+        gui_list_position(PLUGIN_SOURCE_COUNT, sel);
         gui_text_wrap(120, 246, 26, COL_AMBER, T(STR_PLUGIN_DL_NOTE), 1680,
                       36, 3);
-        for (int i = 0; i < PLUGIN_SOURCE_COUNT; i++) {
+        for (int i = view.top;
+             i < PLUGIN_SOURCE_COUNT && i < view.top + page; i++) {
             PluginSource* s = &g_plugin_sources[i];
             char sub[640];
             const char* badge = NULL;
@@ -2952,12 +3119,14 @@ static void screen_plugin_download(void) {
                             : T(STR_PLUGIN_UNAVAILABLE);
                 badge_color = COL_AMBER;
             }
-            int y = 380 + i * 100;
+            int y = 380 + (i - view.top) * 100;
             gui_row(120, y, 1680, 88, i == sel, s->display_name, sub,
                     badge, badge_color);
             if (tap_in(&in, 120, y, 1680, 88))
                 chosen = i;
         }
+        gui_list_scrollbar(380, page * 100 - 12, PLUGIN_SOURCE_COUNT,
+                           page, view.top);
         gui_footer(T(STR_HINT_LIST));
         gui_end();
         if (chosen < 0)
@@ -3012,23 +3181,21 @@ static void screen_plugin_download(void) {
 }
 
 static void screen_prev(void) {
-    int sel = 0;
+    const int page = 6;
+    ListView view;
+    list_view_init(&view);
     for (;;) {
         static PrevBackup prevs[MAX_PREV];
         int count = prev_scan(prevs, MAX_PREV);
-        if (sel >= count)
-            sel = count > 0 ? count - 1 : 0;
+        list_view_clamp(&view, count, page);
         if (!appletMainLoop())
             return;
         GuiInput in = gui_poll();
         if (in.down & HidNpadButton_B)
             return;
-        if (count > 0) {
-            if (in.down & HidNpadButton_Up)
-                sel = (sel + count - 1) % count;
-            if (in.down & HidNpadButton_Down)
-                sel = (sel + 1) % count;
-        }
+        if (in.nav_dir)
+            list_view_move(&view, count, page, in.nav_dir);
+        int sel = view.sel;
         int chosen = -1;
         if ((in.down & HidNpadButton_A) && count > 0)
             chosen = sel;
@@ -3036,18 +3203,20 @@ static void screen_prev(void) {
             continue;
         gui_background();
         gui_text(120, 190, 38, COL_TEXT, T(STR_PREV_TITLE));
+        gui_list_position(count, sel);
         if (count == 0)
             gui_text(120, 280, 30, COL_SUB, T(STR_NO_PREV));
-        for (int i = 0; i < count && i < 6; i++) {
+        for (int i = view.top; i < count && i < view.top + page; i++) {
             char sub[512];
             snprintf(sub, sizeof(sub), "kaihen.prev-%s%s", prevs[i].stamp,
                      prevs[i].hbmenu_file[0] ? "  + hbmenu" : "");
-            int y = 270 + i * 118;
+            int y = 270 + (i - view.top) * 118;
             gui_row(120, y, 1680, 102, i == sel, prevs[i].stamp, sub, NULL,
                     COL_BLUE);
             if (tap_in(&in, 120, y, 1680, 102))
                 chosen = i;
         }
+        gui_list_scrollbar(270, page * 118 - 16, count, page, view.top);
         gui_footer(T(STR_HINT_LIST));
         gui_end();
         if (chosen >= 0) {
@@ -3085,10 +3254,8 @@ static void screen_home(void) {
         GuiInput in = gui_poll();
         if (in.down & HidNpadButton_Plus)
             return;
-        if (in.down & HidNpadButton_Up)
-            sel = (sel + menu_count - 1) % menu_count;
-        if (in.down & HidNpadButton_Down)
-            sel = (sel + 1) % menu_count;
+        if (in.nav_dir)
+            sel = (sel + in.nav_dir + menu_count) % menu_count;
         int chosen = -1;
         if (in.down & HidNpadButton_A)
             chosen = sel;
