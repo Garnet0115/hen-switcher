@@ -297,6 +297,13 @@ v0.1.0 が最初の版です（最新は v0.1.9）。
 - 同梱フォント: Noto Sans CJK JP
   （SIL Open Font License 1.1、`tools/licenses/` 参照）
 
+## 作者について
+
+日本在住、自称アイデアマンです。
+興味と発想力はあるとは思いますが、プログラミングが全然できないので、そっち方面は頼れる相棒に任せてます。
+世界中の先駆者に敬意を。
+そしてみんなの意見や、気になるエッジケースはドシドシ連絡ください。
+
 ## ライセンス
 
 GPL-3.0-or-later（[LICENSE](LICENSE)）。
@@ -424,3 +431,7 @@ default icon is used). Host tests:
 
 License: GPL-3.0-or-later. Bundled font: Noto Sans CJK JP (OFL 1.1,
 see `tools/licenses/`).
+
+## About the author
+
+I live in Japan and call myself an ideas man. I think I have curiosity and imagination, but I can't program at all, so I leave that side to my reliable partner. Respect to the pioneers around the world. And please, send me your opinions and any edge cases you notice — the more, the better.
