@@ -1,4 +1,4 @@
-// hen-switcher v0.1.7 - kaiHEN / okaihen profile switcher + plugin
+// hen-switcher v0.1.8 - kaiHEN / okaihen profile switcher + plugin
 // manager for Switch 2 (23.0.1, kaiHEN via Civ7 autoloader).
 // Author: Muse feat.Garnet. Prototype for hardware test.
 //
@@ -11,9 +11,14 @@
 //    (Minus, with confirmation); the profile matching the live
 //    set and the newest prev backup are refused. An optional
 //    retention cap (default unlimited) prunes old copies only:
-//    prev backups and moved-aside profiles, oldest first, never
-//    the live-matching copy or the newest prev. Other deletions
-//    are this tool's own temp/stage/download files.
+//    prev backups and moved-aside profiles, oldest first, per
+//    HEN family, never the live-matching copy or the newest
+//    prev. Other deletions are this tool's own temp/stage/
+//    download files, plus explicit file-manager operations.
+//  - File manager (v0.1.8): browse/copy/move/rename/delete on
+//    sdmc:/ only. The live /kaihen tree, /hbmenu.nro and
+//    /switch/hen-switcher itself are refused; /switch and
+//    kaihen-adjacent paths warn strongly. Overwrites confirm.
 //  - Switching is refused until the live set exactly matches a
 //    stored profile manifest (snapshot protection), and refused
 //    when staged verification or the free-space check fails.
@@ -81,7 +86,7 @@
 static int g_lang = 0; // 0 = Japanese, 1 = English
 #include "strings.h"
 
-#define APP_VERSION "0.1.7"
+#define APP_VERSION "0.1.8"
 #define BASE_DIR "sdmc:/switch/hen-switcher"
 #define PROFILES_DIR BASE_DIR "/profiles"
 #define CONFIG_PATH BASE_DIR "/config.txt"
@@ -467,6 +472,9 @@ static bool write_whole_file(const char* path, const char* data, size_t len) {
 
 // Retention cap for old copies (Issue #4); 0 = unlimited.
 static int g_snapshot_cap = 0;
+// File-manager protection for the live set / own folder.
+// Default ON; OFF still asks a strong confirmation each time.
+static int g_filer_protect = 1;
 
 static void config_load(void) {
     char* text = read_whole_file(CONFIG_PATH, 4096, NULL);
@@ -475,6 +483,10 @@ static void config_load(void) {
             g_lang = 1;
         else if (strstr(text, "lang=ja"))
             g_lang = 0;
+        if (strstr(text, "filer_protect=off"))
+            g_filer_protect = 0;
+        else if (strstr(text, "filer_protect=on"))
+            g_filer_protect = 1;
         const char* cap = strstr(text, "snapshot_cap=");
         if (cap) {
             int v = atoi(cap + strlen("snapshot_cap="));
@@ -497,10 +509,12 @@ static void config_load(void) {
 }
 
 static void config_save(void) {
-    char buf[192];
+    char buf[256];
     int n = snprintf(buf, sizeof(buf),
-                     "# hen-switcher config\nlang=%s\nsnapshot_cap=%d\n",
-                     g_lang ? "en" : "ja", g_snapshot_cap);
+                     "# hen-switcher config\nlang=%s\nsnapshot_cap=%d\n"
+                     "filer_protect=%s\n",
+                     g_lang ? "en" : "ja", g_snapshot_cap,
+                     g_filer_protect ? "on" : "off");
     write_whole_file(CONFIG_PATH, buf, (size_t)n);
 }
 
@@ -1579,6 +1593,37 @@ static bool prev_delete(const PrevBackup* b, char* err, size_t err_size) {
     return true;
 }
 
+// Family of a prev backup, for the per-family cap. Cheap and
+// exact where possible: hash only bin/hen/main and match it
+// against saved profiles' manifest entries (a fork's hen/main
+// differs from the official one). nupvfs presence means okaihen;
+// anything unmatched is "other" and gets its own cap bucket.
+static HenFamily prev_family(const PrevBackup* b) {
+    char hen_path[560];
+    snprintf(hen_path, sizeof(hen_path), "%s/bin/hen/main",
+             b->kaihen_dir);
+    uint64_t hash;
+    unsigned long long size;
+    if (hash_file(hen_path, &hash, &size)) {
+        for (int i = 0; i < g_profile_count; i++) {
+            const ManifestEntry* e = manifest_find(
+                &g_profiles[i].meta.manifest, "kaihen/bin/hen/main");
+            if (e && e->hash == hash && e->size == size)
+                return g_profiles[i].family;
+        }
+    }
+    char plugin[560];
+    snprintf(plugin, sizeof(plugin), "%s/plugins/nupvfs.nso",
+             b->kaihen_dir);
+    if (path_exists(plugin))
+        return FAMILY_OKAIHEN;
+    snprintf(plugin, sizeof(plugin), "%s/plugins/nupvfs/nupvfs.nso",
+             b->kaihen_dir);
+    if (path_exists(plugin))
+        return FAMILY_OKAIHEN;
+    return FAMILY_OTHER;
+}
+
 // Collect cap candidates from the current scan: prev backups
 // (newest protected) and moved-aside profiles (live-matching
 // protected). Fills items plus parallel indices: for prev items
@@ -1592,6 +1637,7 @@ static int cap_collect(CapItem* items, int* index_out,
     *prev_count_out = prev_count;
     for (int i = 0; i < prev_count && n < CAP_MAX_ITEMS; i++) {
         items[n].kind = CAP_KIND_PREV;
+        items[n].family = prev_family(&prevs[i]);
         snprintf(items[n].stamp, sizeof(items[n].stamp), "%s",
                  prevs[i].stamp);
         items[n].protected_ = (i == 0); // newest prev: rollback path
@@ -1603,6 +1649,7 @@ static int cap_collect(CapItem* items, int* index_out,
         if (!profile_is_old_copy(g_profiles[i].id, stamp, sizeof(stamp)))
             continue;
         items[n].kind = CAP_KIND_OLD_PROFILE;
+        items[n].family = g_profiles[i].family;
         snprintf(items[n].stamp, sizeof(items[n].stamp), "%s", stamp);
         items[n].protected_ = (i == g_current_match);
         index_out[n] = i;
@@ -3854,6 +3901,8 @@ static void screen_prev(void) {
 // Retention-cap setting (Issue #4): A cycles unlimited/3/5/10.
 // Lowering to a finite cap that would delete copies now asks
 // first, naming how many; cancelling leaves the setting alone.
+#include "filer_part.h"
+
 static void screen_cap(void) {
     for (;;) {
         if (!appletMainLoop())
@@ -3907,8 +3956,9 @@ static void screen_home(void) {
                                    STR_MENU_DOWNLOAD, STR_MENU_PLUGIN_DL,
                                    STR_MENU_PREV, STR_SNAPSHOT_NOW,
                                    STR_MENU_RELOAD, STR_MENU_CAP,
+                                   STR_MENU_FILER, STR_FILER_PROTECT,
                                    STR_MENU_LANG};
-    const int menu_count = 9;
+    const int menu_count = 11;
     for (;;) {
         if (!appletMainLoop() || g_must_exit_home)
             return;
@@ -3943,7 +3993,7 @@ static void screen_home(void) {
                  g_current_match >= 0 ? T(STR_SNAPSHOT_OK)
                                       : T(STR_SNAPSHOT_MISSING));
         for (int i = 0; i < menu_count; i++) {
-            int y = 382 + i * 68;
+            int y = 376 + i * 56;
             const char* badge = NULL;
             static char badge_buf[48];
             if (i == 0) {
@@ -3954,6 +4004,9 @@ static void screen_home(void) {
                 badge = g_reload_support == RELOAD_SUPPORTED
                             ? (g_lang ? "supported" : "対応")
                             : (g_lang ? "needs 1.0.0+" : "1.0.0以降");
+            } else if (i == 9) {
+                badge = g_filer_protect ? T(STR_FILER_PROTECT_ON)
+                                        : T(STR_FILER_PROTECT_OFF);
             } else if (i == 7) {
                 if (g_snapshot_cap > 0)
                     snprintf(badge_buf, sizeof(badge_buf), "%d",
@@ -3963,9 +4016,9 @@ static void screen_home(void) {
                              T(STR_CAP_UNLIMITED));
                 badge = badge_buf;
             }
-            gui_row(120, y, 1680, 60, i == sel, T(menu_ids[i]), NULL,
+            gui_row(120, y, 1680, 48, i == sel, T(menu_ids[i]), NULL,
                     badge, COL_BLUE);
-            if (tap_in(&in, 120, y, 1680, 60))
+            if (tap_in(&in, 120, y, 1680, 48))
                 chosen = i;
         }
         gui_footer(T(STR_HINT_HOME));
@@ -3980,7 +4033,9 @@ static void screen_home(void) {
             case 5: screen_snapshot(); break;
             case 6: screen_reload(); break;
             case 7: screen_cap(); break;
-            case 8:
+            case 8: screen_filer(); break;
+            case 9: screen_filer_protect(); break;
+            case 10:
                 g_lang = 1 - g_lang;
                 config_save();
                 log_line("language set to %s", g_lang ? "en" : "ja");

@@ -975,10 +975,12 @@ static inline bool profile_is_old_copy(const char* id, char* stamp_out,
 // Retention cap for automatically accumulated old copies: prev
 // backups and moved-aside profiles. cap <= 0 means unlimited
 // (the default; nothing is ever pruned). A finite cap keeps the
-// newest `cap` unprotected entries of each kind and deletes the
-// older ones. Protected entries (the newest prev backup, a copy
-// matching the live set) are never deleted and do not count
-// toward the cap, so the kept total can exceed it.
+// newest `cap` unprotected entries of each kind *per HEN family*
+// (Issue #4 follow-up: 3 official + 3 SeanHeuc + 3 okaihen at
+// cap 3, not 3 total) and deletes the older ones. Protected
+// entries (the newest prev backup, a copy matching the live set)
+// are never deleted and do not count toward the cap, so the kept
+// total can exceed it.
 typedef enum {
     CAP_KIND_PREV,
     CAP_KIND_OLD_PROFILE,
@@ -986,6 +988,7 @@ typedef enum {
 
 typedef struct {
     CapKind kind;
+    HenFamily family;
     char stamp[32]; // sortable age key, newest = largest
     bool protected_;
 } CapItem;
@@ -1001,12 +1004,13 @@ static inline int cap_prune_select(const CapItem* items, int count, int cap,
     for (int i = 0; i < count; i++) {
         if (items[i].protected_)
             continue;
-        // Rank among unprotected entries of the same kind,
-        // newest first. Ties keep the earlier-listed entry.
+        // Rank among unprotected entries of the same kind and
+        // family, newest first. Ties keep the earlier-listed entry.
         int rank = 0;
         for (int j = 0; j < count; j++) {
             if (j == i || items[j].protected_ ||
-                items[j].kind != items[i].kind)
+                items[j].kind != items[i].kind ||
+                items[j].family != items[i].family)
                 continue;
             int c = strcmp(items[j].stamp, items[i].stamp);
             if (c > 0 || (c == 0 && j < i))
@@ -1032,6 +1036,129 @@ static inline int cap_next_value(int cap) {
 
 static inline bool cap_value_valid(int cap) {
     return cap == 0 || cap == 3 || cap == 5 || cap == 10;
+}
+
+// ------------------------------------------------------------ filer
+//
+// SD file manager path safety. All filer paths are absolute
+// "sdmc:/..." with no trailing slash (except the root "sdmc:/"
+// itself). The live HEN set, hbmenu.nro and this tool's own
+// folder are never deletable/movable/renamable from the filer;
+// profiles stay managed by the profile screens. /switch and
+// kaihen-adjacent paths (prev backups) get a strong warning.
+
+static inline bool filer_path_ok(const char* path) {
+    if (!path || strncmp(path, "sdmc:/", 6) != 0)
+        return false;
+    if (strchr(path, '\\'))
+        return false;
+    if (strstr(path, "//"))
+        return false;
+    // No "." or ".." components.
+    const char* p = path + 6;
+    while (*p) {
+        const char* slash = strchr(p, '/');
+        size_t len = slash ? (size_t)(slash - p) : strlen(p);
+        if ((len == 1 && p[0] == '.') ||
+            (len == 2 && p[0] == '.' && p[1] == '.'))
+            return false;
+        if (!slash)
+            break;
+        p = slash + 1;
+        if (!*p)
+            return false; // trailing slash (root handled: p at NUL
+                          // only when path is exactly "sdmc:/")
+    }
+    return true;
+}
+
+// path == base, or path is under base/ (both filer-normalized).
+static inline bool filer_at_or_under(const char* path, const char* base) {
+    size_t blen = strlen(base);
+    if (strncmp(path, base, blen) != 0)
+        return false;
+    return path[blen] == '\0' || path[blen] == '/';
+}
+
+static inline bool filer_protected(const char* path) {
+    if (!filer_path_ok(path))
+        return true; // malformed: treat as untouchable
+    if (strcmp(path, "sdmc:/") == 0)
+        return true;
+    if (filer_at_or_under(path, "sdmc:/kaihen"))
+        return true;
+    if (strcmp(path, "sdmc:/hbmenu.nro") == 0)
+        return true;
+    if (filer_at_or_under(path, "sdmc:/switch/hen-switcher"))
+        return true;
+    return false;
+}
+
+// Not protected, but touching it can break other homebrew or the
+// rollback path: warn strongly before delete/move/rename.
+static inline bool filer_warn_path(const char* path) {
+    if (!filer_path_ok(path) || filer_protected(path))
+        return false;
+    if (filer_at_or_under(path, "sdmc:/switch"))
+        return true;
+    if (strncmp(path, "sdmc:/kaihen.prev-", 18) == 0 ||
+        strncmp(path, "sdmc:/hbmenu.prev-", 18) == 0)
+        return true;
+    if (strncmp(path, "sdmc:/kaihen.", 13) == 0 ||
+        strncmp(path, "sdmc:/hbmenu.", 13) == 0)
+        return true;
+    return false;
+}
+
+// A single new name (rename target / new folder): one component,
+// FAT-safe characters only.
+static inline bool filer_name_ok(const char* name) {
+    if (!name || !name[0])
+        return false;
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+        return false;
+    size_t len = strlen(name);
+    if (len > 200)
+        return false;
+    if (name[len - 1] == '.' || name[len - 1] == ' ')
+        return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)name[i];
+        if (c < 0x20 || c == '/' || c == '\\' || c == ':' ||
+            c == '*' || c == '?' || c == '"' || c == '<' ||
+            c == '>' || c == '|')
+            return false;
+    }
+    return true;
+}
+
+// True when child is parent itself or inside parent (moving a
+// folder into itself must be refused).
+static inline bool filer_within(const char* parent, const char* child) {
+    return filer_at_or_under(child, parent);
+}
+
+// Filer list order: folders first, then name (case-insensitive).
+static inline int filer_sort_cmp(bool a_dir, const char* a_name,
+                                 bool b_dir, const char* b_name) {
+    if (a_dir != b_dir)
+        return a_dir ? -1 : 1;
+    const char* a = a_name ? a_name : "";
+    const char* b = b_name ? b_name : "";
+    while (*a && *b) {
+        char ca = *a, cb = *b;
+        if (ca >= 'A' && ca <= 'Z')
+            ca = (char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z')
+            cb = (char)(cb - 'A' + 'a');
+        if (ca != cb)
+            return ca < cb ? -1 : 1;
+        a++;
+        b++;
+    }
+    if (*a == *b)
+        return 0;
+    return *a ? 1 : -1;
 }
 
 // ------------------------------------------------------- hot reload

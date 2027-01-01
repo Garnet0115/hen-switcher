@@ -492,16 +492,21 @@ static void test_delete_cap(void) {
     CHECK(!profile_is_old_copy(".old-20261230-120000", stamp,
                                sizeof(stamp)));
 
-    // Cap selection: per kind, newest kept, protected exempt.
+    // Cap selection: per kind per family, newest kept, protected
+    // exempt.
     CapItem items[] = {
-        {CAP_KIND_PREV, "20261231-100000", true},  // newest prev
-        {CAP_KIND_PREV, "20261230-100000", false},
-        {CAP_KIND_PREV, "20261229-100000", false},
-        {CAP_KIND_PREV, "20261228-100000", false},
-        {CAP_KIND_OLD_PROFILE, "20261231-090000", false},
-        {CAP_KIND_OLD_PROFILE, "20261230-090000", true}, // live match
-        {CAP_KIND_OLD_PROFILE, "20261229-090000", false},
-        {CAP_KIND_OLD_PROFILE, "20261228-090000", false},
+        {CAP_KIND_PREV, FAMILY_OFFICIAL, "20261231-100000", true},
+        {CAP_KIND_PREV, FAMILY_OFFICIAL, "20261230-100000", false},
+        {CAP_KIND_PREV, FAMILY_OFFICIAL, "20261229-100000", false},
+        {CAP_KIND_PREV, FAMILY_OFFICIAL, "20261228-100000", false},
+        {CAP_KIND_OLD_PROFILE, FAMILY_OKAIHEN, "20261231-090000",
+         false},
+        {CAP_KIND_OLD_PROFILE, FAMILY_OKAIHEN, "20261230-090000",
+         true}, // live match
+        {CAP_KIND_OLD_PROFILE, FAMILY_OKAIHEN, "20261229-090000",
+         false},
+        {CAP_KIND_OLD_PROFILE, FAMILY_OKAIHEN, "20261228-090000",
+         false},
     };
     bool flags[8];
     // Unlimited: nothing.
@@ -523,6 +528,90 @@ static void test_delete_cap(void) {
     CHECK(cap_value_valid(0) && cap_value_valid(3) &&
           cap_value_valid(5) && cap_value_valid(10));
     CHECK(!cap_value_valid(1) && !cap_value_valid(-3));
+
+    // Mario's example (Issue #4): cap 3 keeps 3 official + 3
+    // SeanHeuc + 3 okaihen prev backups; only the 4th of a family
+    // is pruned, and families never eat each other's slots.
+    CapItem mixed[12];
+    const HenFamily fams[3] = {FAMILY_OFFICIAL, FAMILY_SEANHEUC,
+                               FAMILY_OKAIHEN};
+    int mi = 0;
+    for (int f = 0; f < 3; f++)
+        for (int k = 0; k < 4; k++) {
+            mixed[mi].kind = CAP_KIND_PREV;
+            mixed[mi].family = fams[f];
+            snprintf(mixed[mi].stamp, sizeof(mixed[mi].stamp),
+                     "202612%02d-100000", 31 - k);
+            mixed[mi].protected_ = false;
+            mi++;
+        }
+    bool mflags[12];
+    CHECK(cap_prune_select(mixed, 12, 3, mflags) == 3);
+    for (int f = 0; f < 3; f++) {
+        CHECK(!mflags[f * 4 + 0] && !mflags[f * 4 + 1] &&
+              !mflags[f * 4 + 2] && mflags[f * 4 + 3]);
+    }
+    // Exactly 3 per family: nothing pruned.
+    CapItem exact[9];
+    int ei = 0;
+    for (int f = 0; f < 3; f++)
+        for (int k = 0; k < 3; k++) {
+            exact[ei] = mixed[f * 4 + k];
+            ei++;
+        }
+    CHECK(cap_prune_select(exact, 9, 3, mflags) == 0);
+}
+
+static void test_filer(void) {
+    CHECK(filer_path_ok("sdmc:/"));
+    CHECK(filer_path_ok("sdmc:/switch/gh-updater/tools.txt"));
+    CHECK(!filer_path_ok("sdmc:"));
+    CHECK(!filer_path_ok("/switch"));
+    CHECK(!filer_path_ok("sdmc:/switch/../kaihen"));
+    CHECK(!filer_path_ok("sdmc:/switch/./x"));
+    CHECK(!filer_path_ok("sdmc:/switch/"));
+    CHECK(!filer_path_ok("sdmc://switch"));
+    CHECK(!filer_path_ok("sdmc:/a\\b"));
+    CHECK(!filer_path_ok(NULL));
+    // Protected: live set, hbmenu, own folder, root, malformed.
+    CHECK(filer_protected("sdmc:/"));
+    CHECK(filer_protected("sdmc:/kaihen"));
+    CHECK(filer_protected("sdmc:/kaihen/bin/hen/main"));
+    CHECK(filer_protected("sdmc:/hbmenu.nro"));
+    CHECK(filer_protected("sdmc:/switch/hen-switcher"));
+    CHECK(filer_protected("sdmc:/switch/hen-switcher/profiles/x"));
+    CHECK(filer_protected("sdmc:/kaihen/../switch"));
+    CHECK(!filer_protected("sdmc:/kaihen.prev-20261231-235959"));
+    CHECK(!filer_protected("sdmc:/switch/gh-updater"));
+    CHECK(!filer_protected("sdmc:/games/game.nsp"));
+    // Warn: /switch, prev backups, kaihen/hbmenu-adjacent.
+    CHECK(filer_warn_path("sdmc:/switch"));
+    CHECK(filer_warn_path("sdmc:/switch/gh-updater/gh-updater.nro"));
+    CHECK(filer_warn_path("sdmc:/kaihen.prev-20261231-235959"));
+    CHECK(filer_warn_path("sdmc:/hbmenu.prev-20261231-235959.nro"));
+    CHECK(!filer_warn_path("sdmc:/kaihen")); // protected instead
+    CHECK(!filer_warn_path("sdmc:/games/game.nsp"));
+    // New names.
+    CHECK(filer_name_ok("new folder"));
+    CHECK(filer_name_ok("game (1).nsp"));
+    CHECK(!filer_name_ok(""));
+    CHECK(!filer_name_ok("."));
+    CHECK(!filer_name_ok(".."));
+    CHECK(!filer_name_ok("a/b"));
+    CHECK(!filer_name_ok("a:b"));
+    CHECK(!filer_name_ok("trailing."));
+    CHECK(!filer_name_ok(NULL));
+    // Move-into-itself.
+    CHECK(filer_within("sdmc:/a", "sdmc:/a"));
+    CHECK(filer_within("sdmc:/a", "sdmc:/a/b/c"));
+    CHECK(!filer_within("sdmc:/a", "sdmc:/ab"));
+    CHECK(!filer_within("sdmc:/a/b", "sdmc:/a"));
+    // Sort: folders first, then case-insensitive name.
+    CHECK(filer_sort_cmp(true, "zzz", false, "aaa") < 0);
+    CHECK(filer_sort_cmp(false, "aaa", true, "zzz") > 0);
+    CHECK(filer_sort_cmp(false, "Banana", false, "apple") > 0);
+    CHECK(filer_sort_cmp(true, "games", true, "Games2") < 0);
+    CHECK(filer_sort_cmp(false, "same", false, "same") == 0);
 }
 
 static void test_reload_gating(void) {
@@ -553,6 +642,7 @@ int main(void) {
     test_list_view();
     test_family();
     test_delete_cap();
+    test_filer();
     test_reload_gating();
     if (failures) {
         printf("%d failure(s)\n", failures);

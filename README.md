@@ -111,11 +111,26 @@ GitHub into stored profiles — never touching the live set.*
   現在の環境と同じプロファイルと、最新の prev バックアップは
   削除できません。ホームの「古いコピーの保存上限」で
   無制限／3／5／10 を切り替えると、prev バックアップと
-  退避された旧プロファイル（`<id>.old-日時`）を種類ごとに
+  退避された旧プロファイル（`<id>.old-日時`）を HEN の系統ごとに
   新しい順で上限まで残し、古いものを自動削除します
-  （現在の環境と同じコピーと最新の prev は常に対象外）。
-  初期値は無制限で、自動削除は一切しません。設定は
-  `config.txt` の `snapshot_cap=` に保存されます
+  （v0.1.8 で系統ごとに変更。例えば上限 3 なら公式 3、SeanHeuc 3、
+  okaihen 3 がそれぞれ残ります。現在の環境と同じコピーと最新の
+  prev は常に対象外）。初期値は無制限で、自動削除は一切
+  しません。設定は `config.txt` の `snapshot_cap=` に保存されます
+- **ファイル管理**（v0.1.8）: SD カードの中を一覧して、
+  名前変更・コピー・移動・削除・新規フォルダ作成ができます
+  （A: フォルダを開く、X: 操作、Y: 新規フォルダ、B: 上へ）。
+  フォルダが先、名前順に並び、サイズと日時、空き容量が
+  表示されます。コピー・移動は保存先フォルダを選ぶ方式で、
+  上書きは必ず確認し、コピー前には空き容量を確認します。
+  現在の環境（`/kaihen`、`/hbmenu.nro`）とこのツールの
+  フォルダ（`/switch/hen-switcher`）は保護対象で、保護が
+  有効（初期値）な間は削除・移動・名前変更できません。
+  ホームの「ファイル管理の保護」で無効にもできますが、その
+  場合も実行前に毎回、対象パスを出す強い確認が出ます
+  （設定は `config.txt` の `filer_protect=on/off`）。
+  `/switch` 配下や prev バックアップなど、他の自作アプリや
+  復旧に関係する場所は常に警告が出ます
 - **prev バックアップ**: `/kaihen.prev-*` の一覧から直前の環境に
   戻せます（現在の環境は新しい prev として退避されます）
 - **言語**: 日本語 / English 切替
@@ -162,7 +177,7 @@ GitHub into stored profiles — never touching the live set.*
 /kaihen.prev-YYYYMMDD-HHMMSS/         切替直前の環境（上限設定時のみ古いものから自動削除）
 /hbmenu.prev-YYYYMMDD-HHMMSS.nro      切替直前の hbmenu
 /switch/hen-switcher/hen-switcher.nro このツール
-/switch/hen-switcher/config.txt       言語・保存上限設定
+/switch/hen-switcher/config.txt       言語・保存上限・ファイル管理保護設定
 /switch/hen-switcher/hen-switcher.log ログ（失敗したらこれを見てください）
 /switch/hen-switcher/profiles/<id>/   プロファイル（kaihen/ + hbmenu.nro + profile.txt）
 /kaihen/plugins/                      有効なプラグイン
@@ -177,14 +192,18 @@ GitHub into stored profiles — never touching the live set.*
 
 ## 安全設計
 
-- 書き込み先は `/switch/hen-switcher/` 配下と、`/kaihen`・
-  `/hbmenu.nro` のリネーム入れ替えだけです
+- 切替・保存・ダウンロードの書き込み先は
+  `/switch/hen-switcher/` 配下と、`/kaihen`・`/hbmenu.nro` の
+  リネーム入れ替えだけです
 - 削除は範囲を厳密に限定します。手動削除（− ボタン、確認あり）は
   `profiles/` 直下のプロファイルと `kaihen.prev-日時` のみで、
   現在の環境と同じプロファイルと最新の prev は拒否します。
-  保存上限（初期値: 無制限）による自動削除も、古い prev と
-  退避済み旧プロファイルだけが対象です。その他に消すのは
-  自前のテンポラリだけです
+  保存上限（初期値: 無制限、系統ごと）による自動削除も、古い
+  prev と退避済み旧プロファイルだけが対象です
+- ファイル管理は SD カード内（`sdmc:/`）だけを扱います。
+  現在の環境とこのツールのフォルダは保護対象で、保護が有効な
+  間は削除・移動・名前変更を拒否します。保護を無効にした場合も
+  毎回強い確認が出ます。上書きも必ず確認します
 - 切替前に空き容量チェックと、ステージングしたセットの
   ハッシュ検証を行い、失敗したら切り替えません
 - リネーム途中で失敗したら逆順にロールバックします。
@@ -340,8 +359,22 @@ Features:
   and the newest prev backup can never be deleted. The home-menu
   cap (unlimited / 3 / 5 / 10, default unlimited, saved as
   `snapshot_cap=` in `config.txt`) prunes old copies only — prev
-  backups and moved-aside profiles, per kind, oldest first —
-  never the live-matching copy or the newest prev
+  backups and moved-aside profiles, per HEN family since v0.1.8
+  (cap 3 keeps 3 official + 3 SeanHeuc + 3 okaihen), oldest
+  first — never the live-matching copy or the newest prev
+- File manager (v0.1.8): browse the SD card; rename / copy /
+  move / delete / create folder (A open, X operations, Y new
+  folder, B up), folders first then name, with sizes, dates and
+  free space. Copy/move pick a destination folder; overwrites
+  always confirm; copy checks free space first. The live set
+  (`/kaihen`, `/hbmenu.nro`) and this tool's own folder
+  (`/switch/hen-switcher`) are protected: while protection is ON
+  (default) they cannot be deleted, moved or renamed in the
+  filer. The home-menu "File-manager protection" setting can
+  turn it OFF, but then every such operation still shows a
+  strong confirmation naming the path (saved as
+  `filer_protect=on/off` in `config.txt`). `/switch` and
+  kaihen-adjacent paths (prev backups) always warn
 - Prev-backup restore, JA/EN toggle persisted in `config.txt`,
   D-pad/stick (hold to keep scrolling) + touch. Lists scroll with a
   scrollbar and a position indicator (e.g. 3/12); profiles are
@@ -350,10 +383,14 @@ Features:
   profile matching the live set badged and pre-selected.
   Log at `/switch/hen-switcher/hen-switcher.log`
 
-Safety: writes are limited to `/switch/hen-switcher/` plus the
-rename-swap of `/kaihen` and `/hbmenu.nro`. Deletion is scoped to
+Safety: switch/snapshot/download writes are limited to
+`/switch/hen-switcher/` plus the rename-swap of `/kaihen` and
+`/hbmenu.nro`. Profile/prev deletion is scoped to
 `profiles/<id>` and `kaihen.prev-<timestamp>` (+ its hbmenu file),
-with the live-matching profile and newest prev always refused. Free-space check and hash
+with the live-matching profile and newest prev always refused.
+The file manager stays inside `sdmc:/`; the live set and the
+tool's own folder are protected (toggleable, default ON, strong
+confirmation when OFF), and overwrites always confirm. Free-space check and hash
 verification run before switching; rename failures roll back in
 reverse order; the swapped set is verified again afterwards.
 Dangerous zip paths (absolute, `..`) are rejected.

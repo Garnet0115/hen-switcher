@@ -130,6 +130,34 @@ enum StrId {
     STR_CAP_TITLE,
     STR_CAP_BODY,
     STR_CAP_CONFIRM_BODY,
+    STR_MENU_FILER,
+    STR_FILER_TITLE,
+    STR_FILER_HINT,
+    STR_FILER_EMPTY,
+    STR_FILER_FOLDER,
+    STR_FILER_OPS_TITLE,
+    STR_FILER_RENAME,
+    STR_FILER_COPY,
+    STR_FILER_MOVE,
+    STR_FILER_DELETE,
+    STR_FILER_NEW_FOLDER,
+    STR_FILER_PICK_DEST,
+    STR_FILER_PASTE_HERE,
+    STR_FILER_PROTECTED,
+    STR_FILER_WARN,
+    STR_FILER_OVERWRITE,
+    STR_FILER_EXISTS,
+    STR_FILER_DONE,
+    STR_FILER_FAILED,
+    STR_FILER_NAME_PROMPT,
+    STR_FILER_FOLDER_PROMPT,
+    STR_FILER_FREE,
+    STR_FILER_ITEMS,
+    STR_FILER_PROTECT,
+    STR_FILER_PROTECT_ON,
+    STR_FILER_PROTECT_OFF,
+    STR_FILER_PROTECT_BODY,
+    STR_FILER_PROTECTED_OFF_CONFIRM,
     STR_COUNT
 };
 
@@ -311,13 +339,57 @@ static const char* const STRINGS_JA[STR_COUNT] = {
     [STR_CAP_TITLE] = "古いコピーの保存上限",
     [STR_CAP_BODY] =
         "切替・保存・ダウンロードで増える古いコピー（prev バックアップと\n"
-        "退避された旧プロファイル）を、種類ごとに新しい順で上限まで残し、\n"
-        "それより古いものを自動で削除します。\n"
+        "退避された旧プロファイル）を、HEN の系統ごとに新しい順で上限まで\n"
+        "残し、それより古いものを自動で削除します。例えば上限 3 なら公式 3、\n"
+        "SeanHeuc 3、okaihen 3 がそれぞれ残ります。\n"
         "現在の環境と同じコピーと最新の prev は上限に関係なく残ります。\n"
         "無制限（初期値）では自動削除は一切しません。",
     [STR_CAP_CONFIRM_BODY] =
         "この上限を適用すると、古いコピーが今すぐ削除されます。\n"
         "削除されたコピーは元に戻せません。",
+    [STR_MENU_FILER] = "ファイル管理（SD カード）",
+    [STR_FILER_TITLE] = "ファイル管理",
+    [STR_FILER_HINT] = "A: 開く  X: 操作  Y: 新規フォルダ  B: 上へ",
+    [STR_FILER_EMPTY] = "（空のフォルダ）",
+    [STR_FILER_FOLDER] = "フォルダ",
+    [STR_FILER_OPS_TITLE] = "操作を選択",
+    [STR_FILER_RENAME] = "名前を変更",
+    [STR_FILER_COPY] = "コピー",
+    [STR_FILER_MOVE] = "移動",
+    [STR_FILER_DELETE] = "削除",
+    [STR_FILER_NEW_FOLDER] = "新しいフォルダ",
+    [STR_FILER_PICK_DEST] = "保存先フォルダを選択（A: 開く、X: ここに置く）",
+    [STR_FILER_PASTE_HERE] = "ここに置く",
+    [STR_FILER_PROTECTED] =
+        "これは現在の環境（/kaihen、hbmenu.nro）か、このツールの\n"
+        "フォルダなので、ファイル管理からは変更できません。\n"
+        "プロファイルはプロファイル一覧から操作してください。",
+    [STR_FILER_WARN] =
+        "注意: これは他の自作アプリや、直前の環境へ戻るための\n"
+        "バックアップに関係する場所です。変更すると起動できなく\n"
+        "なることがあります。本当に続けますか？",
+    [STR_FILER_OVERWRITE] =
+        "同じ名前のものが既にあります。上書きすると元に戻せません。\n"
+        "上書きしますか？",
+    [STR_FILER_EXISTS] = "同じ名前のものが既にあります。",
+    [STR_FILER_DONE] = "完了しました。",
+    [STR_FILER_FAILED] = "失敗しました。ログを確認してください。",
+    [STR_FILER_NAME_PROMPT] = "新しい名前",
+    [STR_FILER_FOLDER_PROMPT] = "フォルダ名",
+    [STR_FILER_FREE] = "空き",
+    [STR_FILER_ITEMS] = "項目",
+    [STR_FILER_PROTECT] = "ファイル管理の保護",
+    [STR_FILER_PROTECT_ON] = "保護: 有効",
+    [STR_FILER_PROTECT_OFF] = "保護: 無効",
+    [STR_FILER_PROTECT_BODY] =
+        "有効（初期値）: 現在の環境（/kaihen、hbmenu.nro）とこのツールの\n"
+        "フォルダは、ファイル管理から削除・移動・名前変更できません。\n"
+        "無効: 操作できますが、実行前に毎回強い確認が出ます。\n"
+        "現在の環境を壊すと起動できなくなることがあります。",
+    [STR_FILER_PROTECTED_OFF_CONFIRM] =
+        "保護が無効になっています。これは現在の環境か、このツールの\n"
+        "フォルダです。壊すと起動できなくなることがあります。\n"
+        "本当に実行しますか？",
 };
 
 static const char* const STRINGS_EN[STR_COUNT] = {
@@ -506,12 +578,57 @@ static const char* const STRINGS_EN[STR_COUNT] = {
     [STR_CAP_BODY] =
         "Old copies that pile up from switching/snapshotting/downloading\n"
         "(prev backups and moved-aside profiles) are kept newest-first up\n"
-        "to this cap per kind; older ones are deleted automatically.\n"
+        "to this cap per HEN family; older ones are deleted automatically.\n"
+        "At cap 3, for example, 3 official + 3 SeanHeuc + 3 okaihen stay.\n"
         "A copy matching the current set and the newest prev backup are\n"
         "always kept. Unlimited (the default) never deletes anything.",
     [STR_CAP_CONFIRM_BODY] =
         "Applying this cap will delete old copies right now.\n"
         "Deleted copies cannot be restored.",
+    [STR_MENU_FILER] = "File manager (SD card)",
+    [STR_FILER_TITLE] = "File manager",
+    [STR_FILER_HINT] = "A: open  X: operations  Y: new folder  B: up",
+    [STR_FILER_EMPTY] = "(empty folder)",
+    [STR_FILER_FOLDER] = "folder",
+    [STR_FILER_OPS_TITLE] = "Choose operation",
+    [STR_FILER_RENAME] = "Rename",
+    [STR_FILER_COPY] = "Copy",
+    [STR_FILER_MOVE] = "Move",
+    [STR_FILER_DELETE] = "Delete",
+    [STR_FILER_NEW_FOLDER] = "New folder",
+    [STR_FILER_PICK_DEST] =
+        "Choose destination folder (A: open, X: put it here)",
+    [STR_FILER_PASTE_HERE] = "Put it here",
+    [STR_FILER_PROTECTED] =
+        "This is the live set (/kaihen, hbmenu.nro) or this tool's\n"
+        "own folder, so the file manager cannot change it.\n"
+        "Manage profiles from the profile list instead.",
+    [STR_FILER_WARN] =
+        "Warning: this belongs to other homebrew or to the backup\n"
+        "that takes you back to the previous set. Changing it can\n"
+        "stop things from starting. Really continue?",
+    [STR_FILER_OVERWRITE] =
+        "Something with the same name already exists. Overwriting\n"
+        "cannot be undone. Overwrite it?",
+    [STR_FILER_EXISTS] = "Something with the same name already exists.",
+    [STR_FILER_DONE] = "Done.",
+    [STR_FILER_FAILED] = "Failed. Check the log.",
+    [STR_FILER_NAME_PROMPT] = "New name",
+    [STR_FILER_FOLDER_PROMPT] = "Folder name",
+    [STR_FILER_FREE] = "free",
+    [STR_FILER_ITEMS] = "items",
+    [STR_FILER_PROTECT] = "File-manager protection",
+    [STR_FILER_PROTECT_ON] = "protection: ON",
+    [STR_FILER_PROTECT_OFF] = "protection: OFF",
+    [STR_FILER_PROTECT_BODY] =
+        "ON (default): the live set (/kaihen, hbmenu.nro) and this tool's\n"
+        "own folder cannot be deleted, moved or renamed in the filer.\n"
+        "OFF: allowed, but a strong confirmation shows every time.\n"
+        "Breaking the live set can stop the console from booting HEN.",
+    [STR_FILER_PROTECTED_OFF_CONFIRM] =
+        "Protection is OFF. This is the live set or this tool's own\n"
+        "folder. Breaking it can stop HEN from booting.\n"
+        "Really do this?",
 };
 
 #define T(id) (g_lang ? STRINGS_EN[id] : STRINGS_JA[id])
