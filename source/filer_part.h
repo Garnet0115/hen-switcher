@@ -308,6 +308,8 @@ static bool filer_pick_dest(const char* start, char* out,
     snprintf(dir, sizeof(dir), "%s", start);
     ListView view;
     list_view_init(&view);
+    MarqueeClock clock;
+    marquee_clock_reset(&clock);
     for (;;) {
         if (!appletMainLoop())
             return false;
@@ -347,10 +349,15 @@ static bool filer_pick_dest(const char* start, char* out,
         gui_text(120, 190, 38, COL_TEXT, T(STR_FILER_PICK_DEST));
         gui_text_clip(120, 238, 30, COL_SUB, dir, 1680);
         gui_list_position(count, view.sel);
+        char mkey[FILER_PATH_MAX + 256];
+        snprintf(mkey, sizeof(mkey), "%s/%s", dir,
+                 count > 0 ? entries[view.sel].name : "");
+        long long elapsed =
+            count > 0 ? marquee_clock_ms(&clock, view.sel, mkey) : 0;
         for (int i = view.top; i < count && i < view.top + 8; i++) {
             int y = 290 + (i - view.top) * 84;
             gui_row(120, y, 1680, 72, i == view.sel, entries[i].name,
-                    NULL, T(STR_FILER_FOLDER), COL_BLUE);
+                    NULL, T(STR_FILER_FOLDER), COL_BLUE, elapsed);
             if (tap_in(&in, 120, y, 1680, 72))
                 chosen = i;
         }
@@ -437,6 +444,8 @@ static bool filer_ops(const char* dir, const FilerEntry* e) {
     static const int op_ids[] = {STR_FILER_RENAME, STR_FILER_COPY,
                                  STR_FILER_MOVE, STR_FILER_DELETE};
     int sel = 0;
+    MarqueeClock clock;
+    marquee_clock_reset(&clock);
     for (;;) {
         if (!appletMainLoop())
             return false;
@@ -453,10 +462,12 @@ static bool filer_ops(const char* dir, const FilerEntry* e) {
         gui_background();
         gui_text(120, 190, 38, COL_TEXT, T(STR_FILER_OPS_TITLE));
         gui_text_clip(120, 238, 30, COL_SUB, path, 1680);
+        long long elapsed =
+            marquee_clock_ms(&clock, sel, T(op_ids[sel]));
         for (int i = 0; i < 4; i++) {
             int y = 320 + i * 96;
             gui_row(120, y, 1680, 84, i == sel, T(op_ids[i]), NULL,
-                    NULL, i == 3 ? COL_ACCENT : COL_BLUE);
+                    NULL, i == 3 ? COL_ACCENT : COL_BLUE, elapsed);
             if (tap_in(&in, 120, y, 1680, 84))
                 chosen = i;
         }
@@ -517,6 +528,8 @@ static void screen_filer(void) {
     char dir[FILER_PATH_MAX] = "sdmc:/";
     ListView view;
     list_view_init(&view);
+    MarqueeClock clock;
+    marquee_clock_reset(&clock);
     const int page = 7;
     for (;;) {
         if (!appletMainLoop() || g_must_exit_home)
@@ -561,6 +574,11 @@ static void screen_filer(void) {
                      COL_FAINT, fbuf);
         }
         gui_list_position(count, view.sel);
+        char mkey[FILER_PATH_MAX + 256];
+        snprintf(mkey, sizeof(mkey), "%s/%s", dir,
+                 count > 0 ? entries[view.sel].name : "");
+        long long elapsed =
+            count > 0 ? marquee_clock_ms(&clock, view.sel, mkey) : 0;
         if (count == 0)
             gui_text(120, 320, 30, COL_AMBER, T(STR_FILER_EMPTY));
         for (int i = view.top; i < count && i < view.top + page; i++) {
@@ -581,7 +599,7 @@ static void screen_filer(void) {
             uint32_t fam = filer_family_color(dir, e, &tag);
             int y = 284 + (i - view.top) * 100;
             gui_row_ex(120, y, 1680, 88, i == view.sel, e->name, sub,
-                       NULL, COL_BLUE, fam, tag);
+                       NULL, COL_BLUE, fam, tag, elapsed);
             if (tap_in(&in, 120, y, 1680, 88))
                 chosen = i;
         }
@@ -636,6 +654,8 @@ static void screen_filer(void) {
 
 // Protection toggle screen (settings). Default ON.
 static void screen_filer_protect(void) {
+    MarqueeClock clock;
+    marquee_clock_reset(&clock);
     for (;;) {
         if (!appletMainLoop())
             return;
@@ -652,7 +672,11 @@ static void screen_filer_protect(void) {
         gui_row(120, 600, 1680, 92, true,
                 g_filer_protect ? T(STR_FILER_PROTECT_ON)
                                 : T(STR_FILER_PROTECT_OFF),
-                NULL, NULL, g_filer_protect ? COL_GREEN : COL_ACCENT);
+                NULL, NULL, g_filer_protect ? COL_GREEN : COL_ACCENT,
+                marquee_clock_ms(&clock, 0,
+                                 g_filer_protect
+                                     ? T(STR_FILER_PROTECT_ON)
+                                     : T(STR_FILER_PROTECT_OFF)));
         gui_footer(T(STR_HINT_LIST));
         gui_end();
         if (!go)

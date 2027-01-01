@@ -131,6 +131,15 @@ GitHub into stored profiles — never touching the live set.*
   （設定は `config.txt` の `filer_protect=on/off`）。
   `/switch` 配下や prev バックアップなど、他の自作アプリや
   復旧に関係する場所は常に警告が出ます
+- **長い行の横スクロール**（v0.1.9）: 一覧で選択中の行の文字が
+  行に収まらないとき、約0.8秒待ってから横にスクロールして末尾まで
+  見せ、少し止まって戻る、を繰り返します（タイトル行と下の
+  説明行の両方）。選択していない行は従来どおり「…」で省略表示
+  です。プロファイル名、プラグイン名、ファイル管理の
+  ファイル名、ダウンロード項目、prev バックアップ、プラグインの
+  ダウンロード／保存先選択、ホームメニューなどが対象です。
+  派生の色バー・タグや状態バッジの下に文字が潜り込むことは
+  ありません
 - **prev バックアップ**: `/kaihen.prev-*` の一覧から直前の環境に
   戻せます（現在の環境は新しい prev として退避されます）
 - **言語**: 日本語 / English 切替
@@ -275,7 +284,7 @@ cd tests && cc -I../source -o host_test host_test.c && ./host_test
 
 ## 履歴
 
-v0.1.0 が最初の版です（最新は v0.1.7）。
+v0.1.0 が最初の版です（最新は v0.1.9）。
 [CHANGELOG.md](CHANGELOG.md) を参照してください。
 
 ## クレジット
@@ -375,6 +384,14 @@ Features:
   strong confirmation naming the path (saved as
   `filer_protect=on/off` in `config.txt`). `/switch` and
   kaihen-adjacent paths (prev backups) always warn
+- Long-row marquee (v0.1.9): when the selected list row's text
+  (title and sub line) is wider than the row, it rests about
+  0.8s in ellipsis form, scrolls sideways to reveal the end,
+  pauses, scrolls back, and loops while selected. Non-selected
+  rows stay ellipsis-truncated. Applies to profile names,
+  plugin names, filer filenames, download entries, prev
+  backups, plugin download/target rows and the home menu; text
+  never slides under family color bars/tags or status badges
 - Prev-backup restore, JA/EN toggle persisted in `config.txt`,
   D-pad/stick (hold to keep scrolling) + touch. Lists scroll with a
   scrollbar and a position indicator (e.g. 3/12); profiles are

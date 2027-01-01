@@ -1,4 +1,4 @@
-// hen-switcher v0.1.8 - kaiHEN / okaihen profile switcher + plugin
+// hen-switcher v0.1.9 - kaiHEN / okaihen profile switcher + plugin
 // manager for Switch 2 (23.0.1, kaiHEN via Civ7 autoloader).
 // Author: Muse feat.Garnet. Prototype for hardware test.
 //
@@ -15,6 +15,9 @@
 //    HEN family, never the live-matching copy or the newest
 //    prev. Other deletions are this tool's own temp/stage/
 //    download files, plus explicit file-manager operations.
+//  - Long list-row text (v0.1.9): the selected row marquees
+//    horizontally (title + sub line) after a short rest;
+//    other rows stay ellipsis-truncated. Display only.
 //  - File manager (v0.1.8): browse/copy/move/rename/delete on
 //    sdmc:/ only. The live /kaihen tree, /hbmenu.nro and
 //    /switch/hen-switcher itself are refused; /switch and
@@ -86,7 +89,7 @@
 static int g_lang = 0; // 0 = Japanese, 1 = English
 #include "strings.h"
 
-#define APP_VERSION "0.1.8"
+#define APP_VERSION "0.1.9"
 #define BASE_DIR "sdmc:/switch/hen-switcher"
 #define PROFILES_DIR BASE_DIR "/profiles"
 #define CONFIG_PATH BASE_DIR "/config.txt"
@@ -2632,13 +2635,48 @@ static const char* family_tag(HenFamily f) {
     }
 }
 
+// Marquee clock: elapsed ms since the selection settled on a
+// row, identified by index + row key text (so a list whose
+// contents change under the same index restarts the delay).
+// Screens redraw and poll input every frame, so the marquee
+// animates in the normal frame loop with no extra timer.
+typedef struct {
+    int sel;
+    char key[1024];
+    unsigned long long start_tick;
+} MarqueeClock;
+
+static void marquee_clock_reset(MarqueeClock* clock) {
+    clock->sel = -1;
+    clock->key[0] = '\0';
+    clock->start_tick = armGetSystemTick();
+}
+
+static long long marquee_clock_ms(MarqueeClock* clock, int sel,
+                                  const char* key) {
+    if (clock->sel != sel ||
+        strcmp(clock->key, key ? key : "") != 0) {
+        clock->sel = sel;
+        snprintf(clock->key, sizeof(clock->key), "%s",
+                 key ? key : "");
+        clock->start_tick = armGetSystemTick();
+        return 0;
+    }
+    unsigned long long now = armGetSystemTick();
+    unsigned long long freq = armGetSystemTickFreq();
+    if (freq == 0)
+        return 0;
+    return (long long)((now - clock->start_tick) * 1000 / freq);
+}
+
 // One selectable row card. fam_color != 0 draws a family color bar
 // at the left edge; fam_tag (if given) is a small family pill on
 // the right, before the status badge.
 static void gui_row_ex(int x, int y, int w, int h, bool selected,
                        const char* title, const char* sub,
                        const char* badge, uint32_t badge_color,
-                       uint32_t fam_color, const char* fam_tag) {
+                       uint32_t fam_color, const char* fam_tag,
+                       long long marquee_ms) {
     gui_round_rect(x, y, w, h, 18, selected ? COL_CARD_HI : COL_CARD);
     if (selected)
         gui_round_outline(x, y, w, h, 18, COL_ACCENT2);
@@ -2653,11 +2691,15 @@ static void gui_row_ex(int x, int y, int w, int h, bool selected,
                   (tag_w ? tag_w + 12 : 0);
     if (reserve < 360)
         reserve = 360;
+    // clip_w ends before the family tag / status badge (reserve
+    // covers both plus gaps), so marquee text never slides
+    // under them; the family bar is left of tx, outside the clip.
     int clip_w = x + w - reserve - tx;
-    gui_text_clip(tx, y + (sub ? 14 : (h - 34) / 2), 34, COL_TEXT, title,
-                  clip_w);
+    gui_text_marquee(tx, y + (sub ? 14 : (h - 34) / 2), 34, COL_TEXT,
+                     title, clip_w, selected, marquee_ms);
     if (sub)
-        gui_text_clip(tx, y + 56, 26, COL_SUB, sub, clip_w);
+        gui_text_marquee(tx, y + 56, 26, COL_SUB, sub, clip_w,
+                         selected, marquee_ms);
     int rx = x + w - 28;
     if (badge) {
         gui_badge(rx - badge_w, y + (h - 42) / 2, badge, badge_color,
@@ -2671,9 +2713,9 @@ static void gui_row_ex(int x, int y, int w, int h, bool selected,
 
 static void gui_row(int x, int y, int w, int h, bool selected,
                     const char* title, const char* sub, const char* badge,
-                    uint32_t badge_color) {
+                    uint32_t badge_color, long long marquee_ms) {
     gui_row_ex(x, y, w, h, selected, title, sub, badge, badge_color, 0,
-               NULL);
+               NULL, marquee_ms);
 }
 
 // Scrollbar at the right of a list area (rows end at x=1800).
@@ -3086,6 +3128,8 @@ static void do_reload(void) {
 }
 
 static void screen_reload(void) {
+    MarqueeClock clock;
+    marquee_clock_reset(&clock);
     for (;;) {
         if (!appletMainLoop() || g_must_exit_home)
             return;
@@ -3115,7 +3159,8 @@ static void screen_reload(void) {
                           1680, 44, 4);
         else
             gui_row(120, 620, 1680, 92, true, T(STR_RELOAD_NOW), NULL,
-                    NULL, COL_GREEN);
+                    NULL, COL_GREEN,
+                    marquee_clock_ms(&clock, 0, T(STR_RELOAD_NOW)));
         gui_footer(T(STR_HINT_LIST));
         gui_end();
         if (go && g_reload_support == RELOAD_SUPPORTED) {
@@ -3147,6 +3192,8 @@ static void screen_snapshot(void) {
     EnvGuess guess = guess_current_env();
     if (guess == GUESS_UNKNOWN)
         sel = 1;
+    MarqueeClock clock;
+    marquee_clock_reset(&clock);
     for (;;) {
         if (!appletMainLoop())
             return;
@@ -3166,6 +3213,7 @@ static void screen_snapshot(void) {
                       40, 3);
         static const HenFamily slot_families[3] = {
             FAMILY_OKAIHEN, FAMILY_OFFICIAL, FAMILY_NX2FLOW};
+        long long elapsed = marquee_clock_ms(&clock, sel, slots[sel]);
         for (int i = 0; i < 3; i++) {
             int y = 400 + i * 118;
             bool exists = false;
@@ -3175,7 +3223,7 @@ static void screen_snapshot(void) {
             gui_row_ex(120, y, 1680, 100, i == sel, slots[i], NULL,
                        exists ? T(STR_SNAPSHOT_EXISTS) : NULL, COL_AMBER,
                        family_color(slot_families[i]),
-                       family_tag(slot_families[i]));
+                       family_tag(slot_families[i]), elapsed);
             if (tap_in(&in, 120, y, 1680, 100))
                 chosen = i;
         }
@@ -3206,6 +3254,8 @@ static void screen_switch_done(void) {
     const bool can_reload = g_reload_support == RELOAD_SUPPORTED;
     const int options = can_reload ? 3 : 2;
     int sel = 0;
+    MarqueeClock clock;
+    marquee_clock_reset(&clock);
     for (;;) {
         if (!appletMainLoop() || g_must_exit_home)
             return;
@@ -3247,17 +3297,22 @@ static void screen_switch_done(void) {
         gui_text_wrap(px + 56, py + 120, 30, COL_SUB, T(STR_SWITCH_DONE_BODY),
                       pw - 112, 44, 6);
         int row_y = py + ph - 130 - (options - 1) * 100;
+        const char* sel_key =
+            can_reload && sel == 0 ? T(STR_RELOAD_NOW)
+            : sel == (can_reload ? 1 : 0) ? T(STR_REBOOT_NOW)
+                                          : T(STR_EXIT_LATER);
+        long long elapsed = marquee_clock_ms(&clock, sel, sel_key);
         if (can_reload) {
             gui_row(px + 56, row_y, pw - 112, 84, sel == 0,
-                    T(STR_RELOAD_NOW), NULL, NULL, COL_GREEN);
+                    T(STR_RELOAD_NOW), NULL, NULL, COL_GREEN, elapsed);
             row_y += 100;
         }
         gui_row(px + 56, row_y, pw - 112, 84,
                 sel == (can_reload ? 1 : 0), T(STR_REBOOT_NOW), NULL,
-                NULL, COL_GREEN);
+                NULL, COL_GREEN, elapsed);
         gui_row(px + 56, row_y + 100, pw - 112, 84,
                 sel == (can_reload ? 2 : 1), T(STR_EXIT_LATER), NULL,
-                NULL, COL_GREEN);
+                NULL, COL_GREEN, elapsed);
         gui_end();
     }
 }
@@ -3303,10 +3358,11 @@ static void screen_profile_plugins(const Profile* p) {
             snprintf(sub, sizeof(sub), "%s  %s",
                      plugins[i].layout == PLUGIN_FOLDER ? "folder" : "flat",
                      plugins[i].rel);
+            // Read-only list with no selection: ellipsis only.
             gui_row(120, 270 + (i - top) * 96, 1680, 84, false,
                     plugins[i].name, sub,
                     plugins[i].enabled ? T(STR_PLUGIN_ON) : T(STR_PLUGIN_OFF),
-                    plugins[i].enabled ? COL_GREEN : COL_FAINT);
+                    plugins[i].enabled ? COL_GREEN : COL_FAINT, 0);
         }
         gui_list_scrollbar(270, page * 96 - 12, count, page, top);
         gui_footer(T(STR_HINT_BACK));
@@ -3322,6 +3378,8 @@ static void screen_profiles(void) {
     if (g_current_match >= 0)
         view.sel = g_current_match;
     list_view_clamp(&view, g_profile_count, page);
+    MarqueeClock clock;
+    marquee_clock_reset(&clock);
     for (;;) {
         if (!appletMainLoop())
             return;
@@ -3353,6 +3411,10 @@ static void screen_profiles(void) {
         gui_background();
         gui_text(120, 190, 38, COL_TEXT, T(STR_PROFILES_TITLE));
         gui_list_position(g_profile_count, sel);
+        long long elapsed =
+            g_profile_count > 0
+                ? marquee_clock_ms(&clock, sel, g_profiles[sel].id)
+                : 0;
         char hint[256];
         snprintf(hint, sizeof(hint), "%s   X: %s   Y: %s   -: %s",
                  T(STR_HINT_LIST), T(STR_MENU_PLUGINS),
@@ -3384,7 +3446,7 @@ static void screen_profiles(void) {
             int y = 270 + (i - view.top) * 118;
             gui_row_ex(120, y, 1680, 102, i == sel, p->meta.name, sub,
                        badge, badge_color, family_color(p->family),
-                       family_tag(p->family));
+                       family_tag(p->family), elapsed);
             if (tap_in(&in, 120, y, 1680, 102))
                 chosen = i;
         }
@@ -3471,6 +3533,8 @@ static void screen_plugins(void) {
     const int page = 5;
     ListView view;
     list_view_init(&view);
+    MarqueeClock clock;
+    marquee_clock_reset(&clock);
     for (;;) {
         static PluginInfo plugins[MAX_PLUGINS];
         int count = plugins_scan(LIVE_KAIHEN, plugins, MAX_PLUGINS);
@@ -3491,6 +3555,9 @@ static void screen_plugins(void) {
         gui_background();
         gui_text(120, 190, 38, COL_TEXT, T(STR_PLUGINS_TITLE));
         gui_list_position(count, sel);
+        long long elapsed =
+            count > 0 ? marquee_clock_ms(&clock, sel, plugins[sel].name)
+                      : 0;
         gui_text_wrap(120, 246, 26, COL_AMBER, T(STR_PLUGINS_WARN), 1680, 36,
                       4);
         if (count == 0)
@@ -3511,7 +3578,7 @@ static void screen_plugins(void) {
                                  : plugins[i].enabled ? COL_GREEN : COL_FAINT;
             int y = 420 + (i - view.top) * 100;
             gui_row(120, y, 1680, 88, i == sel, plugins[i].name, sub, badge,
-                    color);
+                    color, elapsed);
             if (tap_in(&in, 120, y, 1680, 88))
                 chosen = i;
         }
@@ -3534,6 +3601,8 @@ static void screen_download(void) {
     const int page = 5;
     ListView view;
     list_view_init(&view);
+    MarqueeClock clock;
+    marquee_clock_reset(&clock);
     bool fetched_all = false;
     for (;;) {
         if (!appletMainLoop())
@@ -3561,6 +3630,8 @@ static void screen_download(void) {
         gui_background();
         gui_text(120, 190, 38, COL_TEXT, T(STR_DOWNLOAD_TITLE));
         gui_list_position(SOURCE_COUNT, sel);
+        long long elapsed =
+            marquee_clock_ms(&clock, sel, g_sources[sel].profile_id);
         gui_text_wrap(120, 246, 26, COL_AMBER, T(STR_DOWNLOAD_NOTE), 1680, 36,
                       3);
         static const int name_ids[5] = {STR_SRC_OFFICIAL,
@@ -3596,7 +3667,8 @@ static void screen_download(void) {
             int y = 370 + (i - view.top) * 122;
             gui_row_ex(120, y, 1680, 108, i == sel, T(name_ids[i]), sub,
                        s->fetched ? s->profile_id : NULL, COL_BLUE,
-                       family_color(s->family), family_tag(s->family));
+                       family_color(s->family), family_tag(s->family),
+                       elapsed);
             if (tap_in(&in, 120, y, 1680, 108))
                 chosen = i;
         }
@@ -3648,6 +3720,8 @@ static int screen_plugin_target(void) {
     const int page = 7;
     ListView view;
     list_view_init(&view);
+    MarqueeClock clock;
+    marquee_clock_reset(&clock);
     for (;;) {
         if (!appletMainLoop())
             return -1;
@@ -3666,6 +3740,9 @@ static int screen_plugin_target(void) {
         gui_background();
         gui_text(120, 190, 38, COL_TEXT, T(STR_PLUGIN_TARGET_TITLE));
         gui_list_position(total, sel);
+        long long elapsed = marquee_clock_ms(
+            &clock, sel,
+            sel < g_profile_count ? g_profiles[sel].id : "live");
         for (int i = view.top; i < total && i < view.top + page; i++) {
             int y = 270 + (i - view.top) * 100;
             if (i < g_profile_count) {
@@ -3674,12 +3751,12 @@ static int screen_plugin_target(void) {
                            i == g_current_match ? T(STR_MATCHES_CURRENT)
                                                 : NULL,
                            COL_BLUE, family_color(g_profiles[i].family),
-                           family_tag(g_profiles[i].family));
+                           family_tag(g_profiles[i].family), elapsed);
             } else {
                 // Live set: amber bar, no family tag (unknown mix).
                 gui_row_ex(120, y, 1680, 88, i == sel,
                            T(STR_PLUGIN_TARGET_LIVE), NULL, NULL,
-                           COL_AMBER, COL_AMBER, NULL);
+                           COL_AMBER, COL_AMBER, NULL, elapsed);
             }
             if (tap_in(&in, 120, y, 1680, 88))
                 chosen = i;
@@ -3696,6 +3773,8 @@ static void screen_plugin_download(void) {
     const int page = 6;
     ListView view;
     list_view_init(&view);
+    MarqueeClock clock;
+    marquee_clock_reset(&clock);
     bool fetched_all = false;
     for (;;) {
         if (!appletMainLoop())
@@ -3723,6 +3802,8 @@ static void screen_plugin_download(void) {
         gui_background();
         gui_text(120, 190, 38, COL_TEXT, T(STR_PLUGIN_DL_TITLE));
         gui_list_position(PLUGIN_SOURCE_COUNT, sel);
+        long long elapsed = marquee_clock_ms(
+            &clock, sel, g_plugin_sources[sel].display_name);
         gui_text_wrap(120, 246, 26, COL_AMBER, T(STR_PLUGIN_DL_NOTE), 1680,
                       36, 3);
         for (int i = view.top;
@@ -3748,7 +3829,7 @@ static void screen_plugin_download(void) {
             }
             int y = 380 + (i - view.top) * 100;
             gui_row(120, y, 1680, 88, i == sel, s->display_name, sub,
-                    badge, badge_color);
+                    badge, badge_color, elapsed);
             if (tap_in(&in, 120, y, 1680, 88))
                 chosen = i;
         }
@@ -3811,6 +3892,8 @@ static void screen_prev(void) {
     const int page = 6;
     ListView view;
     list_view_init(&view);
+    MarqueeClock clock;
+    marquee_clock_reset(&clock);
     for (;;) {
         static PrevBackup prevs[MAX_PREV];
         int count = prev_scan(prevs, MAX_PREV);
@@ -3834,6 +3917,9 @@ static void screen_prev(void) {
         gui_background();
         gui_text(120, 190, 38, COL_TEXT, T(STR_PREV_TITLE));
         gui_list_position(count, sel);
+        long long elapsed =
+            count > 0 ? marquee_clock_ms(&clock, sel, prevs[sel].stamp)
+                      : 0;
         if (count == 0)
             gui_text(120, 280, 30, COL_SUB, T(STR_NO_PREV));
         for (int i = view.top; i < count && i < view.top + page; i++) {
@@ -3842,7 +3928,7 @@ static void screen_prev(void) {
                      prevs[i].hbmenu_file[0] ? "  + hbmenu" : "");
             int y = 270 + (i - view.top) * 118;
             gui_row(120, y, 1680, 102, i == sel, prevs[i].stamp, sub, NULL,
-                    COL_BLUE);
+                    COL_BLUE, elapsed);
             if (tap_in(&in, 120, y, 1680, 102))
                 chosen = i;
         }
@@ -3904,6 +3990,8 @@ static void screen_prev(void) {
 #include "filer_part.h"
 
 static void screen_cap(void) {
+    MarqueeClock clock;
+    marquee_clock_reset(&clock);
     for (;;) {
         if (!appletMainLoop())
             return;
@@ -3924,7 +4012,8 @@ static void screen_cap(void) {
         else
             snprintf(cur, sizeof(cur), "%s: %s", T(STR_MENU_CAP),
                      T(STR_CAP_UNLIMITED));
-        gui_row(120, 600, 1680, 92, true, cur, NULL, NULL, COL_BLUE);
+        gui_row(120, 600, 1680, 92, true, cur, NULL, NULL, COL_BLUE,
+                marquee_clock_ms(&clock, 0, cur));
         gui_footer(T(STR_HINT_LIST));
         gui_end();
         if (!go)
@@ -3959,6 +4048,8 @@ static void screen_home(void) {
                                    STR_MENU_FILER, STR_FILER_PROTECT,
                                    STR_MENU_LANG};
     const int menu_count = 11;
+    MarqueeClock clock;
+    marquee_clock_reset(&clock);
     for (;;) {
         if (!appletMainLoop() || g_must_exit_home)
             return;
@@ -3992,6 +4083,8 @@ static void screen_home(void) {
                  g_current_match >= 0 ? COL_GREEN : COL_AMBER,
                  g_current_match >= 0 ? T(STR_SNAPSHOT_OK)
                                       : T(STR_SNAPSHOT_MISSING));
+        long long elapsed =
+            marquee_clock_ms(&clock, sel, T(menu_ids[sel]));
         for (int i = 0; i < menu_count; i++) {
             int y = 376 + i * 56;
             const char* badge = NULL;
@@ -4017,7 +4110,7 @@ static void screen_home(void) {
                 badge = badge_buf;
             }
             gui_row(120, y, 1680, 48, i == sel, T(menu_ids[i]), NULL,
-                    badge, COL_BLUE);
+                    badge, COL_BLUE, elapsed);
             if (tap_in(&in, 120, y, 1680, 48))
                 chosen = i;
         }

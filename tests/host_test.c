@@ -394,6 +394,53 @@ static void test_list_view(void) {
     CHECK(th == 24); // minimum thumb
 }
 
+static void test_marquee(void) {
+    // Fits: never scrolls.
+    CHECK(marquee_max_offset(400, 400) == 0);
+    CHECK(marquee_max_offset(300, 400) == 0);
+    CHECK(marquee_cycle_ms(300, 400) == 0);
+    MarqueeState ms = marquee_eval(5000, 300, 400);
+    CHECK(ms.offset == 0 && !ms.scrolling);
+    // Overflow 600px at 110px/s: leg = ceil(600000/110) ms.
+    CHECK(marquee_max_offset(1000, 400) == 600);
+    CHECK(marquee_scroll_ms(1000, 400) == 5455);
+    CHECK(marquee_cycle_ms(1000, 400) ==
+          MARQUEE_DELAY_MS + 5455 + MARQUEE_PAUSE_MS + 5455);
+    ms = marquee_eval(0, 1000, 400); // start rest (ellipsis)
+    CHECK(ms.offset == 0 && !ms.scrolling);
+    ms = marquee_eval(MARQUEE_DELAY_MS - 1, 1000, 400);
+    CHECK(ms.offset == 0 && !ms.scrolling);
+    ms = marquee_eval(MARQUEE_DELAY_MS, 1000, 400);
+    CHECK(ms.offset == 0 && ms.scrolling);
+    // ~110px after one second of scrolling.
+    ms = marquee_eval(MARQUEE_DELAY_MS + 1000, 1000, 400);
+    CHECK(ms.scrolling && ms.offset >= 105 && ms.offset <= 115);
+    // End of the leg + pause: end fully revealed.
+    ms = marquee_eval(MARQUEE_DELAY_MS + 5455, 1000, 400);
+    CHECK(ms.offset == 600 && ms.scrolling);
+    ms = marquee_eval(MARQUEE_DELAY_MS + 5455 + MARQUEE_PAUSE_MS - 1,
+                      1000, 400);
+    CHECK(ms.offset == 600 && ms.scrolling);
+    // Scrolling back.
+    ms = marquee_eval(MARQUEE_DELAY_MS + 5455 + MARQUEE_PAUSE_MS +
+                          2727,
+                      1000, 400);
+    CHECK(ms.scrolling && ms.offset > 250 && ms.offset < 350);
+    // Cycle wraps to the rest phase, then scrolls again.
+    ms = marquee_eval(marquee_cycle_ms(1000, 400), 1000, 400);
+    CHECK(ms.offset == 0 && !ms.scrolling);
+    ms = marquee_eval(marquee_cycle_ms(1000, 400) +
+                          MARQUEE_DELAY_MS + 1000,
+                      1000, 400);
+    CHECK(ms.scrolling && ms.offset >= 105 && ms.offset <= 115);
+    // Tiny overflow (1px): short leg, still rests/scrolls/pauses.
+    CHECK(marquee_scroll_ms(401, 400) == 10);
+    CHECK(marquee_cycle_ms(401, 400) ==
+          MARQUEE_DELAY_MS + 10 + MARQUEE_PAUSE_MS + 10);
+    ms = marquee_eval(MARQUEE_DELAY_MS + 10, 401, 400);
+    CHECK(ms.offset == 1 && ms.scrolling);
+}
+
 static void test_family(void) {
     // Downloaded profiles: source is authoritative.
     CHECK(family_classify("official-dl",
@@ -640,6 +687,7 @@ int main(void) {
     test_json();
     test_plugin_download();
     test_list_view();
+    test_marquee();
     test_family();
     test_delete_cap();
     test_filer();

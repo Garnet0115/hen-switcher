@@ -784,6 +784,80 @@ static inline void list_scrollbar(int count, int page, int top,
     *thumb_y = max_top > 0 ? (track_h - h) * top / max_top : 0;
 }
 
+// ------------------------------------------------------------- marquee
+//
+// Horizontal scrolling for the selected list row when its text is
+// wider than the row. Pure timing/offset logic: the caller feeds
+// elapsed milliseconds since the selection settled plus the text
+// and available widths measured with the real font atlas, and
+// draws the text shifted left by `offset` pixels, clipped to the
+// row. Cycle: rest at the start (ellipsis form, scrolling=false)
+// for MARQUEE_DELAY_MS, scroll to the end at
+// MARQUEE_SPEED_PX_PER_SEC, pause MARQUEE_PAUSE_MS with the end
+// visible, scroll back at the same speed, then rest again.
+// Text that fits never scrolls (offset 0, scrolling=false).
+
+#define MARQUEE_DELAY_MS 800
+#define MARQUEE_PAUSE_MS 600
+#define MARQUEE_SPEED_PX_PER_SEC 110
+
+typedef struct {
+    int offset;     // pixels to shift the text left
+    bool scrolling; // false during the start rest (draw ellipsis)
+} MarqueeState;
+
+static inline int marquee_max_offset(int text_w, int avail_w) {
+    return text_w > avail_w ? text_w - avail_w : 0;
+}
+
+// Milliseconds for one scroll leg (start->end or end->start).
+static inline int marquee_scroll_ms(int text_w, int avail_w) {
+    int max_off = marquee_max_offset(text_w, avail_w);
+    if (max_off <= 0)
+        return 0;
+    return (max_off * 1000 + MARQUEE_SPEED_PX_PER_SEC - 1) /
+           MARQUEE_SPEED_PX_PER_SEC;
+}
+
+// Full cycle length, or 0 when the text fits.
+static inline int marquee_cycle_ms(int text_w, int avail_w) {
+    int scroll = marquee_scroll_ms(text_w, avail_w);
+    if (scroll <= 0)
+        return 0;
+    return MARQUEE_DELAY_MS + scroll + MARQUEE_PAUSE_MS + scroll;
+}
+
+static inline MarqueeState marquee_eval(long long elapsed_ms,
+                                        int text_w, int avail_w) {
+    MarqueeState st = { 0, false };
+    int max_off = marquee_max_offset(text_w, avail_w);
+    int scroll = marquee_scroll_ms(text_w, avail_w);
+    if (max_off <= 0 || scroll <= 0)
+        return st;
+    long long cycle = marquee_cycle_ms(text_w, avail_w);
+    long long t = elapsed_ms % cycle;
+    if (t < 0)
+        t += cycle;
+    if (t < MARQUEE_DELAY_MS)
+        return st; // rest: ellipsis form
+    t -= MARQUEE_DELAY_MS;
+    st.scrolling = true;
+    if (t < scroll) {
+        st.offset = (int)((long long)max_off * t / scroll);
+        return st;
+    }
+    t -= scroll;
+    if (t < MARQUEE_PAUSE_MS) {
+        st.offset = max_off; // end visible
+        return st;
+    }
+    t -= MARQUEE_PAUSE_MS;
+    st.offset = max_off - (int)((long long)max_off * t / scroll);
+    if (st.offset < 0)
+        st.offset = 0;
+    return st;
+}
+
 // --------------------------------------------------------- HEN family
 //
 // Display-only classification for color-coding and grouping the
