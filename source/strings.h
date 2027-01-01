@@ -108,6 +108,28 @@ enum StrId {
     STR_FAMILY_SEANHEUC,
     STR_FAMILY_NX2FLOW,
     STR_FAMILY_OTHER,
+    STR_MENU_RELOAD,
+    STR_MENU_CAP,
+    STR_CAP_UNLIMITED,
+    STR_RELOAD_TITLE,
+    STR_RELOAD_BODY,
+    STR_RELOAD_UNSUPPORTED,
+    STR_RELOAD_NO_SESSION,
+    STR_RELOAD_CONFIRM_BODY,
+    STR_RELOAD_NOW,
+    STR_RELOAD_WORKING,
+    STR_RELOAD_DONE,
+    STR_RELOAD_FAILED,
+    STR_RELOAD_PROTOCOL,
+    STR_DELETE,
+    STR_DELETE_CONFIRM_TITLE,
+    STR_DELETE_CONFIRM_BODY,
+    STR_DELETE_REFUSED_LIVE,
+    STR_DELETE_REFUSED_NEWEST_PREV,
+    STR_DELETE_DONE,
+    STR_CAP_TITLE,
+    STR_CAP_BODY,
+    STR_CAP_CONFIRM_BODY,
     STR_COUNT
 };
 
@@ -248,6 +270,54 @@ static const char* const STRINGS_JA[STR_COUNT] = {
     [STR_FAMILY_SEANHEUC] = "SeanHeuc",
     [STR_FAMILY_NX2FLOW] = "nx2-flow",
     [STR_FAMILY_OTHER] = "その他",
+    [STR_MENU_RELOAD] = "kaiHEN をリロード（再起動なし）",
+    [STR_MENU_CAP] = "古いコピーの保存上限",
+    [STR_CAP_UNLIMITED] = "無制限",
+    [STR_RELOAD_TITLE] = "kaiHEN リロード",
+    [STR_RELOAD_BODY] =
+        "SD カード上の /kaihen（hen/ro）を、再起動なしで今の HEN と入れ替えて\n"
+        "プラグインも再起動します。切替直後に使うと新しい環境がすぐ有効になります。\n"
+        "対応: ホットリロード対応 kaiHEN（公式 1.0.0 以降と、その系統のフォーク）。\n"
+        "日付版（20261201.1 など）は非対応で、再起動が必要です。",
+    [STR_RELOAD_UNSUPPORTED] =
+        "今動いている HEN はリロードに対応していません。\n"
+        "対応は公式 kaiHEN 1.0.0 以降（とその系統のフォーク）です。\n"
+        "日付版（20261201.1 など）では再起動して Civ7 の Load Game から入り直してください。",
+    [STR_RELOAD_NO_SESSION] =
+        "HEN と通信できませんでした。hbmenu から起動しているか確認してください。\n"
+        "リロードは実行されていません。再起動で新しい環境に入れます。",
+    [STR_RELOAD_CONFIRM_BODY] =
+        "SD カード上の /kaihen で HEN と RO を入れ替え、プラグインを再起動します。\n"
+        "実行中は HOME ボタンが効きません。終わったらこのアプリは閉じて\n"
+        "HOME 画面に戻ります（hbmenu には戻りません）。\n"
+        "失敗した場合は今の HEN がそのまま動き続けます（再起動で復旧できます）。",
+    [STR_RELOAD_NOW] = "今すぐリロード（再起動なし）",
+    [STR_RELOAD_WORKING] = "リロード中… 電源を切らないでください（B: 取消を試みる）",
+    [STR_RELOAD_DONE] = "リロードが完了しました。A で閉じて HOME 画面に戻ります。",
+    [STR_RELOAD_FAILED] = "リロードに失敗しました。今の HEN がそのまま動いています。",
+    [STR_RELOAD_PROTOCOL] = "HEN プロトコル",
+    [STR_DELETE] = "削除",
+    [STR_DELETE_CONFIRM_TITLE] = "本当に削除しますか？",
+    [STR_DELETE_CONFIRM_BODY] =
+        "このコピーは完全に削除され、元に戻せません。\n"
+        "現在の環境と、最新の prev バックアップは削除できません。",
+    [STR_DELETE_REFUSED_LIVE] =
+        "これは現在の環境と同じプロファイルです。\n"
+        "大切な動作環境なので削除できません。先に別の環境へ切り替えてください。",
+    [STR_DELETE_REFUSED_NEWEST_PREV] =
+        "これは最新の prev バックアップです。\n"
+        "直前の環境へ戻るためのものなので削除できません。古いものから削除してください。",
+    [STR_DELETE_DONE] = "削除しました。",
+    [STR_CAP_TITLE] = "古いコピーの保存上限",
+    [STR_CAP_BODY] =
+        "切替・保存・ダウンロードで増える古いコピー（prev バックアップと\n"
+        "退避された旧プロファイル）を、種類ごとに新しい順で上限まで残し、\n"
+        "それより古いものを自動で削除します。\n"
+        "現在の環境と同じコピーと最新の prev は上限に関係なく残ります。\n"
+        "無制限（初期値）では自動削除は一切しません。",
+    [STR_CAP_CONFIRM_BODY] =
+        "この上限を適用すると、古いコピーが今すぐ削除されます。\n"
+        "削除されたコピーは元に戻せません。",
 };
 
 static const char* const STRINGS_EN[STR_COUNT] = {
@@ -389,6 +459,59 @@ static const char* const STRINGS_EN[STR_COUNT] = {
     [STR_FAMILY_SEANHEUC] = "SeanHeuc",
     [STR_FAMILY_NX2FLOW] = "nx2-flow",
     [STR_FAMILY_OTHER] = "Other",
+    [STR_MENU_RELOAD] = "Reload kaiHEN (no reboot)",
+    [STR_MENU_CAP] = "Old-copy retention cap",
+    [STR_CAP_UNLIMITED] = "unlimited",
+    [STR_RELOAD_TITLE] = "Reload kaiHEN",
+    [STR_RELOAD_BODY] =
+        "Replaces the running HEN and RO with /kaihen on the SD card,\n"
+        "without rebooting, and restarts the plugins. Right after a switch\n"
+        "this applies the new set immediately.\n"
+        "Supported: kaiHEN with hot reload (official 1.0.0+ and forks based\n"
+        "on it). Date-based builds (20261201.1 etc.) need a reboot instead.",
+    [STR_RELOAD_UNSUPPORTED] =
+        "The running HEN does not support reload.\n"
+        "Hot reload needs official kaiHEN 1.0.0+ (or a fork based on it).\n"
+        "On date-based builds (20261201.1 etc.), reboot and re-enter\n"
+        "via Civ7 Load Game instead.",
+    [STR_RELOAD_NO_SESSION] =
+        "Could not talk to HEN. Make sure this was started from hbmenu.\n"
+        "Nothing was reloaded; reboot to enter the new set.",
+    [STR_RELOAD_CONFIRM_BODY] =
+        "The HEN and RO in /kaihen on the SD card will take over and the\n"
+        "plugins will restart. The HOME button is blocked meanwhile.\n"
+        "When it finishes, this app closes to the HOME Menu\n"
+        "(it does not return to hbmenu).\n"
+        "If it fails, the current HEN keeps running (reboot to recover).",
+    [STR_RELOAD_NOW] = "Reload now (no reboot)",
+    [STR_RELOAD_WORKING] = "Reloading... do not power off (B: try to cancel)",
+    [STR_RELOAD_DONE] = "Reload complete. Press A to close to the HOME Menu.",
+    [STR_RELOAD_FAILED] = "Reload failed. The current HEN is still running.",
+    [STR_RELOAD_PROTOCOL] = "HEN protocol",
+    [STR_DELETE] = "delete",
+    [STR_DELETE_CONFIRM_TITLE] = "Really delete this?",
+    [STR_DELETE_CONFIRM_BODY] =
+        "This copy will be deleted completely and cannot be restored.\n"
+        "The current set and the newest prev backup cannot be deleted.",
+    [STR_DELETE_REFUSED_LIVE] =
+        "This profile matches the current set.\n"
+        "It is your known-good setup, so it cannot be deleted.\n"
+        "Switch to another set first.",
+    [STR_DELETE_REFUSED_NEWEST_PREV] =
+        "This is the newest prev backup.\n"
+        "It is your way back to the previous set, so it cannot be\n"
+        "deleted. Delete older ones instead.",
+    [STR_DELETE_DONE] = "Deleted.",
+    [STR_CAP_TITLE] = "Old-copy retention cap",
+    [STR_CAP_BODY] =
+        "Old copies that pile up from switching/snapshotting/downloading\n"
+        "(prev backups and moved-aside profiles) are kept newest-first up\n"
+        "to this cap per kind; older ones are deleted automatically.\n"
+        "A copy matching the current set and the newest prev backup are\n"
+        "always kept. Unlimited (the default) never deletes anything.",
+    [STR_CAP_CONFIRM_BODY] =
+        "Applying this cap will delete old copies right now.\n"
+        "Deleted copies cannot be restored.",
 };
 
 #define T(id) (g_lang ? STRINGS_EN[id] : STRINGS_JA[id])

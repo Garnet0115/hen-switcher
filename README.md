@@ -22,9 +22,10 @@ GitHub into stored profiles — never touching the live set.*
 - **プロファイル一覧・切替**: 保存済みプロファイルへワンボタン切替。
   切替は「ステージングにコピー→ハッシュ検証→リネーム入れ替え」で
   行い、直前の環境は `/kaihen.prev-日時`（と
-  `/hbmenu.prev-日時.nro`）に残ります。削除は一切しません。
-  切替後は再起動して Civ7 の Load Game から入り直してください
-  （今動いている HEN は変わりません）。再起動ボタンも用意しています
+  `/hbmenu.prev-日時.nro`）に残ります。
+  切替後は再起動して Civ7 の Load Game から入り直すか、
+  対応 HEN ならリロード（下記）でそのまま有効化できます
+  （切替だけでは今動いている HEN は変わりません）
 - **一覧のスクロールと派生の色分け**（v0.1.6）: プロファイルが
   画面に収まらない数でも、十字キー上下（長押しリピートあり）と
   スティック上下でスクロールして選べます。右端にスクロールバー、
@@ -97,6 +98,24 @@ GitHub into stored profiles — never touching the live set.*
     自身で配置します（手動配置扱い）
   - nupvfs: 単体配布なし。今ある `nupvfs.nso` を保管してください
   - Ultrahand / libinject: okaihen に内蔵。単体配布はありません
+- **kaiHEN リロード**（v0.1.7、Issue #3）: ホットリロード対応
+  HEN（公式 kaiHEN 1.0.0 以降と、その系統のフォーク）では、
+  再起動なしで SD カード上の `/kaihen`（hen/ro）へ入れ替え、
+  プラグインも再起動できます。切替完了画面からも選べます。
+  対応可否は起動時に HEN へ問い合わせて判定し、非対応
+  （日付版 20261201.1 など）では理由を表示して実行しません。
+  リロードが終わるとこのアプリは HOME 画面へ閉じます
+  （hbmenu には戻りません）。失敗時は今の HEN が動き続けます
+- **削除と保存上限**（v0.1.7、Issue #4）: プロファイル一覧と
+  prev 一覧で − ボタンから削除できます（確認画面あり）。
+  現在の環境と同じプロファイルと、最新の prev バックアップは
+  削除できません。ホームの「古いコピーの保存上限」で
+  無制限／3／5／10 を切り替えると、prev バックアップと
+  退避された旧プロファイル（`<id>.old-日時`）を種類ごとに
+  新しい順で上限まで残し、古いものを自動削除します
+  （現在の環境と同じコピーと最新の prev は常に対象外）。
+  初期値は無制限で、自動削除は一切しません。設定は
+  `config.txt` の `snapshot_cap=` に保存されます
 - **prev バックアップ**: `/kaihen.prev-*` の一覧から直前の環境に
   戻せます（現在の環境は新しい prev として退避されます）
 - **言語**: 日本語 / English 切替
@@ -140,10 +159,10 @@ GitHub into stored profiles — never touching the live set.*
 ```
 /kaihen/                              現在の環境（オートローダーが読む）
 /hbmenu.nro                           現在の hbmenu
-/kaihen.prev-YYYYMMDD-HHMMSS/         切替直前の環境（自動では消えません）
+/kaihen.prev-YYYYMMDD-HHMMSS/         切替直前の環境（上限設定時のみ古いものから自動削除）
 /hbmenu.prev-YYYYMMDD-HHMMSS.nro      切替直前の hbmenu
 /switch/hen-switcher/hen-switcher.nro このツール
-/switch/hen-switcher/config.txt       言語設定
+/switch/hen-switcher/config.txt       言語・保存上限設定
 /switch/hen-switcher/hen-switcher.log ログ（失敗したらこれを見てください）
 /switch/hen-switcher/profiles/<id>/   プロファイル（kaihen/ + hbmenu.nro + profile.txt）
 /kaihen/plugins/                      有効なプラグイン
@@ -160,8 +179,12 @@ GitHub into stored profiles — never touching the live set.*
 
 - 書き込み先は `/switch/hen-switcher/` 配下と、`/kaihen`・
   `/hbmenu.nro` のリネーム入れ替えだけです
-- プロファイルと prev バックアップは自動削除しません。
-  消すのは自前のテンポラリだけです
+- 削除は範囲を厳密に限定します。手動削除（− ボタン、確認あり）は
+  `profiles/` 直下のプロファイルと `kaihen.prev-日時` のみで、
+  現在の環境と同じプロファイルと最新の prev は拒否します。
+  保存上限（初期値: 無制限）による自動削除も、古い prev と
+  退避済み旧プロファイルだけが対象です。その他に消すのは
+  自前のテンポラリだけです
 - 切替前に空き容量チェックと、ステージングしたセットの
   ハッシュ検証を行い、失敗したら切り替えません
 - リネーム途中で失敗したら逆順にロールバックします。
@@ -233,12 +256,14 @@ cd tests && cc -I../source -o host_test host_test.c && ./host_test
 
 ## 履歴
 
-v0.1.0 が最初の版です（最新は v0.1.6）。
+v0.1.0 が最初の版です（最新は v0.1.7）。
 [CHANGELOG.md](CHANGELOG.md) を参照してください。
 
 ## クレジット
 
-- ouncebrew（kaiHEN / libounce / ounce-devkit）
+- ouncebrew（kaiHEN / libounce / ounce-devkit / kaihen-updater。
+  リロードの方式は kaihen-updater を参考にしています）
+- MarioMasta64（Issue #3 / #4 の提案）
 - Doofenshmirtz-Homebrew-Incorporated（okaihen）
 - Olmectron（nx2-flow）、SeanHeuc（kaiHEN fork）
 - 同梱フォント: Noto Sans CJK JP
@@ -272,9 +297,9 @@ Features:
 
 - One-button profile switch: stage copy -> hash verify -> rename-swap.
   The previous set is kept as `/kaihen.prev-<timestamp>` (+ hbmenu
-  backup); nothing is ever auto-deleted. Reboot + Civ7 Load Game
-  re-entry is required; the running HEN does not change. A reboot
-  button is offered
+  backup). The switch alone does not change the running HEN:
+  reboot + Civ7 Load Game re-entry, or hot-reload (below) on a
+  supporting HEN, applies the new set
 - Plugin manager for the live set: both flat `*.nso` and folder
   `<name>/<name>.nso` layouts, toggle via `plugins-disabled/`, applies
   next boot. Unknown/leftover plugins can stall boot. Read-only plugin
@@ -300,6 +325,23 @@ Features:
   requires (`nx2flow-dl`). Downloads go to `*-dl` profiles and can
   never overwrite or displace a snapshot slot; an existing `*-dl`
   profile is moved aside to `<id>.old-<timestamp>`, never deleted
+- Hot reload (v0.1.7, Issue #3): on a HEN with hot reload
+  (official kaiHEN 1.0.0+ and forks based on it), replace the
+  running HEN/RO with `/kaihen` on the SD card and restart the
+  plugins, without rebooting; also offered right after a switch.
+  Support is probed from the running HEN at startup; on an
+  unsupported HEN (date-based builds such as 20261201.1) the tool
+  explains and does not attempt it. After a reload the app closes
+  to the HOME Menu (not hbmenu); on failure the old HEN keeps
+  running
+- Deletion + retention cap (v0.1.7, Issue #4): Minus in the
+  profile / prev lists deletes a stored profile or an old prev
+  backup, with confirmation. The profile matching the live set
+  and the newest prev backup can never be deleted. The home-menu
+  cap (unlimited / 3 / 5 / 10, default unlimited, saved as
+  `snapshot_cap=` in `config.txt`) prunes old copies only — prev
+  backups and moved-aside profiles, per kind, oldest first —
+  never the live-matching copy or the newest prev
 - Prev-backup restore, JA/EN toggle persisted in `config.txt`,
   D-pad/stick (hold to keep scrolling) + touch. Lists scroll with a
   scrollbar and a position indicator (e.g. 3/12); profiles are
@@ -309,7 +351,9 @@ Features:
   Log at `/switch/hen-switcher/hen-switcher.log`
 
 Safety: writes are limited to `/switch/hen-switcher/` plus the
-rename-swap of `/kaihen` and `/hbmenu.nro`. Free-space check and hash
+rename-swap of `/kaihen` and `/hbmenu.nro`. Deletion is scoped to
+`profiles/<id>` and `kaihen.prev-<timestamp>` (+ its hbmenu file),
+with the live-matching profile and newest prev always refused. Free-space check and hash
 verification run before switching; rename failures roll back in
 reverse order; the swapped set is verified again afterwards.
 Dangerous zip paths (absolute, `..`) are rejected.

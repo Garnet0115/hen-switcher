@@ -1,4 +1,4 @@
-// hen-switcher v0.1.6 - kaiHEN / okaihen profile switcher + plugin
+// hen-switcher v0.1.7 - kaiHEN / okaihen profile switcher + plugin
 // manager for Switch 2 (23.0.1, kaiHEN via Civ7 autoloader).
 // Author: Muse feat.Garnet. Prototype for hardware test.
 //
@@ -6,8 +6,14 @@
 //  - Writes only under sdmc:/switch/hen-switcher/, plus rename-swap
 //    of sdmc:/kaihen (previous set kept as sdmc:/kaihen.prev-<ts>)
 //    and sdmc:/hbmenu.nro (kept as sdmc:/hbmenu.prev-<ts>.nro).
-//  - Never deletes a profile or a prev backup automatically. The
-//    only deletions are this tool's own temp/stage/download files.
+//  - Deletion is explicit and scoped (Issue #4): the user can
+//    delete a stored profile or an old prev backup from the list
+//    (Minus, with confirmation); the profile matching the live
+//    set and the newest prev backup are refused. An optional
+//    retention cap (default unlimited) prunes old copies only:
+//    prev backups and moved-aside profiles, oldest first, never
+//    the live-matching copy or the newest prev. Other deletions
+//    are this tool's own temp/stage/download files.
 //  - Switching is refused until the live set exactly matches a
 //    stored profile manifest (snapshot protection), and refused
 //    when staged verification or the free-space check fails.
@@ -17,7 +23,12 @@
 //    download path. Socket/SSL services are
 //    initialized lazily, only when the download screen is used.
 //  - A switch changes files on the SD card only. The running HEN
-//    is unchanged until reboot + Civ7 Load Game re-entry.
+//    is unchanged until reboot + Civ7 Load Game re-entry, or a
+//    hot reload when the running HEN supports it (Issue #3:
+//    official kaiHEN 1.0.0+; detected by probing the HEN
+//    GetReloadStatus command, never guessed from a version).
+//    Reload replaces HEN+RO with /kaihen/bin/{hen,ro}/main and
+//    restarts plugins; afterwards this app must exit to HOME.
 //
 // Verified release layouts (GitHub API + zip listing):
 //  - ouncebrew/kaihen 20261201.1 (2026-12-16), asset
@@ -70,7 +81,7 @@
 static int g_lang = 0; // 0 = Japanese, 1 = English
 #include "strings.h"
 
-#define APP_VERSION "0.1.6"
+#define APP_VERSION "0.1.7"
 #define BASE_DIR "sdmc:/switch/hen-switcher"
 #define PROFILES_DIR BASE_DIR "/profiles"
 #define CONFIG_PATH BASE_DIR "/config.txt"
@@ -351,30 +362,54 @@ static bool copy_set(const char* src_root, const char* dest_root,
     return true;
 }
 
-// Recursively delete a directory. ONLY for this tool's own temp /
-// stage / download dirs under BASE_DIR (caller enforces the prefix).
-static bool delete_tree_own_temp(const char* dir) {
-    if (strncmp(dir, BASE_DIR "/", strlen(BASE_DIR) + 1) != 0) {
-        log_line("delete_tree refused (outside %s): %s", BASE_DIR, dir);
+// Recursively delete a directory tree, strictly scoped: dir must
+// start with allowed_prefix (which ends with the distinguishing
+// part, e.g. BASE_DIR "/" or "sdmc:/kaihen.prev-"), and every
+// child path is built from it, so nothing outside can be reached.
+// Entry names with a separator or ".." are refused outright.
+static bool delete_tree_scoped(const char* dir,
+                               const char* allowed_prefix) {
+    if (strncmp(dir, allowed_prefix, strlen(allowed_prefix)) != 0) {
+        log_line("delete_tree refused (outside %s): %s", allowed_prefix,
+                 dir);
         return false;
     }
     DIR* d = opendir(dir);
     if (!d)
         return unlink(dir) == 0;
+    bool ok = true;
     struct dirent* e;
     while ((e = readdir(d)) != NULL) {
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
             continue;
+        if (strchr(e->d_name, '/') || strchr(e->d_name, '\\')) {
+            log_line("delete_tree refused entry name: %s", e->d_name);
+            ok = false;
+            continue;
+        }
         char full[512];
-        snprintf(full, sizeof(full), "%s/%s", dir, e->d_name);
+        if (snprintf(full, sizeof(full), "%s/%s", dir, e->d_name) >=
+            (int)sizeof(full)) {
+            ok = false;
+            continue;
+        }
         struct stat st;
-        if (stat(full, &st) == 0 && S_ISDIR(st.st_mode))
-            delete_tree_own_temp(full);
-        else
-            unlink(full);
+        if (stat(full, &st) == 0 && S_ISDIR(st.st_mode)) {
+            if (!delete_tree_scoped(full, allowed_prefix))
+                ok = false;
+        } else if (unlink(full) != 0) {
+            ok = false;
+        }
     }
     closedir(d);
-    return rmdir(dir) == 0;
+    if (rmdir(dir) != 0)
+        ok = false;
+    return ok;
+}
+
+// This tool's own temp / stage / download dirs under BASE_DIR.
+static bool delete_tree_own_temp(const char* dir) {
+    return delete_tree_scoped(dir, BASE_DIR "/");
 }
 
 static bool free_space_bytes(unsigned long long* out) {
@@ -430,6 +465,9 @@ static bool write_whole_file(const char* path, const char* data, size_t len) {
 
 // ----------------------------------------------------------------- config
 
+// Retention cap for old copies (Issue #4); 0 = unlimited.
+static int g_snapshot_cap = 0;
+
 static void config_load(void) {
     char* text = read_whole_file(CONFIG_PATH, 4096, NULL);
     if (text) {
@@ -437,6 +475,12 @@ static void config_load(void) {
             g_lang = 1;
         else if (strstr(text, "lang=ja"))
             g_lang = 0;
+        const char* cap = strstr(text, "snapshot_cap=");
+        if (cap) {
+            int v = atoi(cap + strlen("snapshot_cap="));
+            if (cap_value_valid(v))
+                g_snapshot_cap = v;
+        }
         free(text);
         return;
     }
@@ -453,10 +497,10 @@ static void config_load(void) {
 }
 
 static void config_save(void) {
-    char buf[128];
+    char buf[192];
     int n = snprintf(buf, sizeof(buf),
-                     "# hen-switcher config\nlang=%s\n",
-                     g_lang ? "en" : "ja");
+                     "# hen-switcher config\nlang=%s\nsnapshot_cap=%d\n",
+                     g_lang ? "en" : "ja", g_snapshot_cap);
     write_whole_file(CONFIG_PATH, buf, (size_t)n);
 }
 
@@ -1476,6 +1520,152 @@ static bool restore_prev(const PrevBackup* b, char* err, size_t err_size) {
     log_line("restore prev complete: %s live; previous kept at %s",
              b->kaihen_dir, new_prev_kaihen);
     return true;
+}
+
+
+// ------------------------------------------------- deletion + cap
+// Issue #4: delete stored profiles / old prev backups from inside
+// the tool, plus an optional retention cap for old copies.
+// Protections: the profile matching the live set and the newest
+// prev backup can never be deleted (manual or cap). Deletion is
+// recursive only under profiles/ or kaihen.prev-<stamp>.
+
+static bool profile_delete(const Profile* p, char* err, size_t err_size) {
+    if (!profile_delete_id_ok(p->id)) {
+        snprintf(err, err_size, "refused: bad profile id %s", p->id);
+        return false;
+    }
+    char dir[512];
+    snprintf(dir, sizeof(dir), "%s/%s", PROFILES_DIR, p->id);
+    if (strcmp(dir, p->dir) != 0 || !path_is_dir(dir)) {
+        snprintf(err, err_size, "refused: unexpected profile path %s",
+                 p->dir);
+        return false;
+    }
+    log_line("delete profile: %s (%s)", p->id, dir);
+    if (!delete_tree_scoped(dir, PROFILES_DIR "/") || path_exists(dir)) {
+        snprintf(err, err_size, "delete failed (partial?): %s", dir);
+        log_line("delete profile FAILED: %s", dir);
+        return false;
+    }
+    log_line("delete profile complete: %s", p->id);
+    return true;
+}
+
+static bool prev_delete(const PrevBackup* b, char* err, size_t err_size) {
+    if (!prev_stamp_ok(b->stamp)) {
+        snprintf(err, err_size, "refused: bad prev stamp %s", b->stamp);
+        return false;
+    }
+    char dir[512], hbmenu[512];
+    snprintf(dir, sizeof(dir), "sdmc:/kaihen.prev-%s", b->stamp);
+    snprintf(hbmenu, sizeof(hbmenu), "sdmc:/hbmenu.prev-%s.nro",
+             b->stamp);
+    if (strcmp(dir, b->kaihen_dir) != 0 || !path_is_dir(dir)) {
+        snprintf(err, err_size, "refused: unexpected prev path %s",
+                 b->kaihen_dir);
+        return false;
+    }
+    log_line("delete prev backup: %s", dir);
+    bool ok = delete_tree_scoped(dir, "sdmc:/kaihen.prev-");
+    if (path_exists(hbmenu) && unlink(hbmenu) != 0)
+        ok = false;
+    if (!ok || path_exists(dir)) {
+        snprintf(err, err_size, "delete failed (partial?): %s", dir);
+        log_line("delete prev FAILED: %s", dir);
+        return false;
+    }
+    log_line("delete prev complete: %s", b->stamp);
+    return true;
+}
+
+// Collect cap candidates from the current scan: prev backups
+// (newest protected) and moved-aside profiles (live-matching
+// protected). Fills items plus parallel indices: for prev items
+// the index into prevs[], for old profiles into g_profiles[].
+// Returns the item count. Caller must have rescanned recently.
+#define CAP_MAX_ITEMS (MAX_PROFILES + MAX_PREV)
+static int cap_collect(CapItem* items, int* index_out,
+                       PrevBackup* prevs, int* prev_count_out) {
+    int n = 0;
+    int prev_count = prev_scan(prevs, MAX_PREV);
+    *prev_count_out = prev_count;
+    for (int i = 0; i < prev_count && n < CAP_MAX_ITEMS; i++) {
+        items[n].kind = CAP_KIND_PREV;
+        snprintf(items[n].stamp, sizeof(items[n].stamp), "%s",
+                 prevs[i].stamp);
+        items[n].protected_ = (i == 0); // newest prev: rollback path
+        index_out[n] = i;
+        n++;
+    }
+    for (int i = 0; i < g_profile_count && n < CAP_MAX_ITEMS; i++) {
+        char stamp[32];
+        if (!profile_is_old_copy(g_profiles[i].id, stamp, sizeof(stamp)))
+            continue;
+        items[n].kind = CAP_KIND_OLD_PROFILE;
+        snprintf(items[n].stamp, sizeof(items[n].stamp), "%s", stamp);
+        items[n].protected_ = (i == g_current_match);
+        index_out[n] = i;
+        n++;
+    }
+    return n;
+}
+
+// How many old copies a cap would delete right now (dry run).
+static int cap_prune_count(int cap) {
+    if (cap <= 0)
+        return 0;
+    static CapItem items[CAP_MAX_ITEMS];
+    static int index_out[CAP_MAX_ITEMS];
+    static PrevBackup prevs[MAX_PREV];
+    static bool flags[CAP_MAX_ITEMS];
+    int prev_count = 0;
+    int n = cap_collect(items, index_out, prevs, &prev_count);
+    return cap_prune_select(items, n, cap, flags);
+}
+
+// Apply the configured cap. Assumes a fresh rescan; returns how
+// many copies were deleted. Caller rescans again when > 0.
+static int cap_prune_run(const char* why) {
+    if (g_snapshot_cap <= 0)
+        return 0;
+    static CapItem items[CAP_MAX_ITEMS];
+    static int index_out[CAP_MAX_ITEMS];
+    static PrevBackup prevs[MAX_PREV];
+    static bool flags[CAP_MAX_ITEMS];
+    int prev_count = 0;
+    int n = cap_collect(items, index_out, prevs, &prev_count);
+    int want = cap_prune_select(items, n, g_snapshot_cap, flags);
+    if (want == 0)
+        return 0;
+    log_line("cap prune (%s): cap=%d, deleting %d old cop%s", why,
+             g_snapshot_cap, want, want == 1 ? "y" : "ies");
+    int deleted = 0;
+    char err[512];
+    // Copy targets first: deleting does not rescan, but keep the
+    // data stable regardless of later edits to this function.
+    static Profile prof_copies[MAX_PROFILES];
+    static PrevBackup prev_copies[MAX_PREV];
+    int prof_n = 0, prev_n = 0;
+    for (int i = 0; i < n; i++) {
+        if (!flags[i])
+            continue;
+        if (items[i].kind == CAP_KIND_PREV)
+            prev_copies[prev_n++] = prevs[index_out[i]];
+        else
+            prof_copies[prof_n++] = g_profiles[index_out[i]];
+    }
+    for (int i = 0; i < prev_n; i++)
+        if (prev_delete(&prev_copies[i], err, sizeof(err)))
+            deleted++;
+        else
+            log_line("cap prune: %s", err);
+    for (int i = 0; i < prof_n; i++)
+        if (profile_delete(&prof_copies[i], err, sizeof(err)))
+            deleted++;
+        else
+            log_line("cap prune: %s", err);
+    return deleted;
 }
 
 // --------------------------------------------------------------- plugins
@@ -2559,6 +2749,339 @@ static void dl_progress_cb(unsigned long long done, long long total,
     gui_progress_draw(done, total > 0 ? (unsigned long long)total : 0);
 }
 
+
+// --------------------------------------------------------- hot reload
+// Issue #3. Protocol from ouncebrew/kaihen (libkaihen, ISC) as
+// used by ouncebrew/kaihen-updater: open a HEN homebrew session
+// through RO's ldr:ro override (command 65004), GetStatus (0),
+// GetReloadStatus (105), CancelReload (106),
+// ReloadHenFromApplication (107). The bundled libkaihen headers
+// here predate reload, so the few definitions are spelled out.
+// Support is probed with GetReloadStatus at startup; a HEN
+// without it (date-based builds up to 20261201.1) answers an
+// error and nothing changes. First release with hot reload is
+// official kaiHEN 1.0.0 (PR #65).
+
+// 1 makes exit close the whole program to HOME instead of
+// returning to hbmenu (whose HEN sessions die in a reload).
+u32 __nx_applet_exit_mode = 0;
+
+#define HEN_CMD_GET_STATUS 0
+#define HEN_CMD_GET_RELOAD_STATUS 105
+#define HEN_CMD_CANCEL_RELOAD 106
+#define HEN_CMD_RELOAD_FROM_APPLICATION 107
+#define RO_CMD_GET_HOMEBREW_SESSION 65004
+#define KAIHEN_RESULT_UNKNOWN_COMMAND 0x1ba0a
+
+typedef struct {
+    u64 process_id;
+    u32 protocol_version;
+    Result initialization_result;
+} HenStatusLite;
+
+typedef struct {
+    u32 phase; // HenReloadPhase
+    u32 stage; // HenReloadStage
+    Result result;
+    u32 reload_count;
+    u32 plugins_started;
+    u32 plugins_failed;
+} HenReloadStatusLite;
+
+static Service g_hen;
+static bool g_hen_session_ok = false;
+static int g_hen_protocol = -1;
+static ReloadSupport g_reload_support = RELOAD_NO_SESSION;
+static bool g_must_exit_home = false; // a reload replaced HEN/RO
+
+static void hen_probe(void) {
+    Handle ro_handle = smGetServiceOverride(smEncodeName("ldr:ro"));
+    if (ro_handle == INVALID_HANDLE) {
+        log_line("hen probe: no ldr:ro override (not via hbmenu?)");
+        g_reload_support = reload_support_decide(false, 0);
+        return;
+    }
+    Service ro;
+    serviceCreate(&ro, ro_handle);
+    ro.own_handle = 0;
+    Handle session = INVALID_HANDLE;
+    const u64 pid_placeholder = 0;
+    Result rc = serviceDispatchIn(&ro, RO_CMD_GET_HOMEBREW_SESSION,
+                                  pid_placeholder, .in_send_pid = true,
+                                  .out_handle_attrs = {
+                                      SfOutHandleAttr_HipcCopy},
+                                  .out_handles = &session);
+    if (R_FAILED(rc) || session == INVALID_HANDLE) {
+        log_line("hen probe: open homebrew session failed rc=0x%x", rc);
+        g_reload_support = reload_support_decide(false, rc);
+        return;
+    }
+    serviceCreate(&g_hen, session);
+    g_hen_session_ok = true;
+    HenStatusLite status = {0};
+    rc = serviceDispatchOut(&g_hen, HEN_CMD_GET_STATUS, status);
+    if (R_SUCCEEDED(rc)) {
+        g_hen_protocol = (int)status.protocol_version;
+        log_line("hen probe: protocol %u, init rc=0x%x",
+                 status.protocol_version, status.initialization_result);
+    } else {
+        log_line("hen probe: GetStatus failed rc=0x%x", rc);
+    }
+    HenReloadStatusLite reload_status = {0};
+    rc = serviceDispatchOut(&g_hen, HEN_CMD_GET_RELOAD_STATUS,
+                            reload_status);
+    g_reload_support = reload_support_decide(true, rc);
+    log_line("hen probe: GetReloadStatus rc=0x%x -> reload %s", rc,
+             g_reload_support == RELOAD_SUPPORTED ? "supported"
+                                                  : "unsupported");
+}
+
+static const char* reload_stage_text(u32 stage) {
+    // HenReloadStage names, short forms for the progress card.
+    static const char* const ja[] = {
+        "準備中", "RO 確認中", "新しい HEN を起動中", "引き継ぎ中",
+        "待機確認中", "LayeredFS を外しています", "プラグインを止めています",
+        "RO を切り替えています", "仕上げ中", "RO を入れ替えています",
+    };
+    static const char* const en[] = {
+        "Preparing", "Checking RO", "Starting the new kaiHEN",
+        "Handing over", "Checking idle", "Taking out LayeredFS",
+        "Closing the plugins", "Switching RO", "Finishing",
+        "Replacing RO",
+    };
+    if (stage >= sizeof(ja) / sizeof(ja[0]))
+        stage = 0;
+    return g_lang ? en[stage] : ja[stage];
+}
+
+static void reload_progress_draw(const char* line) {
+    if (!gui_begin())
+        return;
+    gui_background();
+    int pw = 1320, ph = 420, px = (GUI_W - pw) / 2, py = 360;
+    gui_round_rect(px, py, pw, ph, 26, COL_CARD);
+    gui_round_outline(px, py, pw, ph, 26, COL_AMBER);
+    gui_text(px + 56, py + 48, 38, COL_TEXT, T(STR_RELOAD_TITLE));
+    gui_text_wrap(px + 56, py + 130, 30, COL_SUB, T(STR_RELOAD_WORKING),
+                  pw - 112, 44, 2);
+    gui_text_clip(px + 56, py + 250, 30, COL_TEXT, line, pw - 112);
+    gui_end();
+}
+
+static void reload_block_home(bool block) {
+    static bool blocked = false;
+    if (block == blocked)
+        return;
+    blocked = block;
+    if (block) {
+        appletLockExit();
+        appletBeginBlockingHomeButtonShortAndLongPressed(0);
+        appletSetAutoSleepDisabled(true);
+    } else {
+        appletSetAutoSleepDisabled(false);
+        appletEndBlockingHomeButtonShortAndLongPressed();
+        appletUnlockExit();
+    }
+}
+
+// Run a reload. Caller has confirmed with the user. Shows its own
+// progress and result; sets g_must_exit_home when the new HEN
+// took over (old sessions are gone, hbmenu cannot continue).
+static void do_reload(void) {
+    if (g_reload_support == RELOAD_NO_SESSION) {
+        gui_message(T(STR_RELOAD_TITLE), T(STR_RELOAD_NO_SESSION));
+        return;
+    }
+    if (g_reload_support != RELOAD_SUPPORTED) {
+        gui_message(T(STR_RELOAD_TITLE), T(STR_RELOAD_UNSUPPORTED));
+        return;
+    }
+    log_line("reload: starting (protocol %d)", g_hen_protocol);
+    if (g_log)
+        fflush(g_log);
+    reload_block_home(true);
+    reload_progress_draw(reload_stage_text(0));
+    Service next = {0};
+    Handle next_handle = INVALID_HANDLE;
+    Result rc = serviceDispatch(&g_hen, HEN_CMD_RELOAD_FROM_APPLICATION,
+                                .out_handle_attrs = {
+                                    SfOutHandleAttr_HipcCopy},
+                                .out_handles = &next_handle);
+    if (R_FAILED(rc) || next_handle == INVALID_HANDLE) {
+        reload_block_home(false);
+        log_line("reload: command refused rc=0x%x", rc);
+        char body[768];
+        if (rc == KAIHEN_RESULT_UNKNOWN_COMMAND)
+            snprintf(body, sizeof(body), "%s",
+                     T(STR_RELOAD_UNSUPPORTED));
+        else
+            snprintf(body, sizeof(body), "%s\n(rc=0x%x)",
+                     T(STR_RELOAD_FAILED), rc);
+        gui_message(T(STR_RELOAD_TITLE), body);
+        return;
+    }
+    // serviceCreate would ask for the pointer buffer size and wait
+    // for the new HEN; set the session up directly (as upstream).
+    next.session = next_handle;
+    next.own_handle = 1;
+
+    // Follow the old HEN until it exits or reports failure.
+    bool old_gone = false;
+    bool cancelled = false;
+    HenReloadStatusLite status = {0};
+    for (int i = 0; i < 2400; i++) { // up to ~120 s
+        rc = serviceDispatchOut(&g_hen, HEN_CMD_GET_RELOAD_STATUS,
+                                status);
+        if (R_FAILED(rc)) {
+            old_gone = true; // old HEN exited; new one answers next
+            break;
+        }
+        if (status.phase == RELOAD_PHASE_FAILED) {
+            cancelled =
+                status.result == KERNELRESULT(Cancelled);
+            break;
+        }
+        if (reload_phase_is_new_hen(status.phase)) {
+            old_gone = true;
+            break;
+        }
+        char line[256];
+        snprintf(line, sizeof(line), "%s (phase %u, stage %u)",
+                 reload_stage_text(status.stage), status.phase,
+                 status.stage);
+        reload_progress_draw(line);
+        GuiInput in = gui_poll();
+        if (in.down & HidNpadButton_B) {
+            Result crc = serviceDispatch(&g_hen, HEN_CMD_CANCEL_RELOAD);
+            log_line("reload: cancel requested rc=0x%x", crc);
+        }
+        svcSleepThread(50 * 1000 * 1000);
+    }
+    if (!old_gone) {
+        // Failed/cancelled/timed out with the old HEN still in
+        // charge: it keeps running, we can stay in the app.
+        svcCloseHandle(next_handle);
+        reload_block_home(false);
+        log_line("reload: not completed phase=%u stage=%u rc=0x%x",
+                 status.phase, status.stage, status.result);
+        char body[768];
+        if (cancelled)
+            snprintf(body, sizeof(body), "%s", T(STR_RELOAD_FAILED));
+        else if (status.result == KAIHEN_RESULT_UNKNOWN_COMMAND)
+            snprintf(body, sizeof(body), "%s",
+                     T(STR_RELOAD_UNSUPPORTED));
+        else
+            snprintf(body, sizeof(body),
+                     "%s\n(stage %u, rc=0x%x)\n/kaihen/hen-reload.txt",
+                     T(STR_RELOAD_FAILED), status.stage, status.result);
+        gui_message(T(STR_RELOAD_TITLE), body);
+        return;
+    }
+
+    // The new HEN is in charge; every session from the old one
+    // (hbmenu's included) is gone. Poll the new session, then
+    // this app must close to the HOME Menu.
+    g_must_exit_home = true;
+    bool finished = false;
+    bool new_hen_no_status = false;
+    for (int i = 0; i < 2400; i++) {
+        rc = serviceDispatchOut(&next, HEN_CMD_GET_RELOAD_STATUS,
+                                status);
+        if (R_FAILED(rc)) {
+            // Reloading into a pre-hot-reload HEN: it took over
+            // but cannot answer GetReloadStatus.
+            new_hen_no_status =
+                rc == KAIHEN_RESULT_UNKNOWN_COMMAND;
+            break;
+        }
+        if (status.phase == RELOAD_PHASE_FINISHED) {
+            finished = true;
+            break;
+        }
+        if (status.phase == RELOAD_PHASE_FAILED)
+            break;
+        char line[256];
+        snprintf(line, sizeof(line), "%s (phase %u, stage %u)",
+                 reload_stage_text(status.stage), status.phase,
+                 status.stage);
+        reload_progress_draw(line);
+        svcSleepThread(50 * 1000 * 1000);
+    }
+    reload_block_home(false);
+    svcCloseHandle(next_handle);
+    char body[900];
+    if (finished) {
+        snprintf(body, sizeof(body),
+                 "%s\nplugins: %u started, %u failed%s", T(STR_RELOAD_DONE),
+                 status.plugins_started, status.plugins_failed,
+                 status.stage == 9 && R_FAILED(status.result)
+                     ? (g_lang ? "\nRO was not reloaded; restart the "
+                                 "console."
+                               : "\nRO は入れ替わりませんでした。"
+                                 "本体を再起動してください。")
+                     : "");
+    } else if (new_hen_no_status) {
+        snprintf(body, sizeof(body), "%s\n%s", T(STR_RELOAD_DONE),
+                 g_lang ? "The new HEN has no reload status "
+                          "(pre-1.0.0?); restart if anything "
+                          "looks off."
+                        : "新しい HEN はリロード状態を返しません"
+                          "（1.0.0 より前？）。様子がおかしければ"
+                          "再起動してください。");
+    } else {
+        snprintf(body, sizeof(body),
+                 "%s\n(stage %u, rc=0x%x)\n%s", T(STR_RELOAD_FAILED),
+                 status.stage, status.result,
+                 g_lang ? "Restart the console."
+                        : "本体を再起動してください。");
+    }
+    gui_message(T(STR_RELOAD_TITLE), body);
+}
+
+static void screen_reload(void) {
+    for (;;) {
+        if (!appletMainLoop() || g_must_exit_home)
+            return;
+        GuiInput in = gui_poll();
+        if (in.down & HidNpadButton_B)
+            return;
+        bool go = (in.down & HidNpadButton_A) != 0;
+        if (!gui_begin())
+            continue;
+        gui_background();
+        gui_text(120, 190, 38, COL_TEXT, T(STR_RELOAD_TITLE));
+        char proto[128];
+        if (g_hen_protocol >= 0)
+            snprintf(proto, sizeof(proto), "%s: %d",
+                     T(STR_RELOAD_PROTOCOL), g_hen_protocol);
+        else
+            snprintf(proto, sizeof(proto), "%s: -",
+                     T(STR_RELOAD_PROTOCOL));
+        gui_text(120, 248, 28, COL_FAINT, proto);
+        gui_text_wrap(120, 300, 30, COL_SUB, T(STR_RELOAD_BODY), 1680,
+                      44, 6);
+        if (g_reload_support != RELOAD_SUPPORTED)
+            gui_text_wrap(120, 600, 30, COL_AMBER,
+                          g_reload_support == RELOAD_NO_SESSION
+                              ? T(STR_RELOAD_NO_SESSION)
+                              : T(STR_RELOAD_UNSUPPORTED),
+                          1680, 44, 4);
+        else
+            gui_row(120, 620, 1680, 92, true, T(STR_RELOAD_NOW), NULL,
+                    NULL, COL_GREEN);
+        gui_footer(T(STR_HINT_LIST));
+        gui_end();
+        if (go && g_reload_support == RELOAD_SUPPORTED) {
+            if (gui_confirm(T(STR_RELOAD_TITLE),
+                            T(STR_RELOAD_CONFIRM_BODY),
+                            T(STR_RELOAD_NOW))) {
+                do_reload();
+                return;
+            }
+        }
+    }
+}
+
 // -------------------------------------------------------------- screens
 
 static const char* guess_text(EnvGuess g) {
@@ -2619,6 +3142,8 @@ static void screen_snapshot(void) {
             bool ok = snapshot_current(slots[chosen], name, copy_progress_cb,
                                        NULL, err, sizeof(err));
             rescan_all();
+            if (ok && cap_prune_run("snapshot") > 0)
+                rescan_all();
             if (ok)
                 gui_message(T(STR_SNAPSHOT_PICK_TITLE), T(STR_SNAPSHOT_DONE));
             else
@@ -2628,17 +3153,27 @@ static void screen_snapshot(void) {
     }
 }
 
-// After a successful switch/restore: reboot offer.
+// After a successful switch/restore: reload (when the running
+// HEN supports it), reboot, or exit later.
 static void screen_switch_done(void) {
+    const bool can_reload = g_reload_support == RELOAD_SUPPORTED;
+    const int options = can_reload ? 3 : 2;
     int sel = 0;
     for (;;) {
-        if (!appletMainLoop())
+        if (!appletMainLoop() || g_must_exit_home)
             return;
         GuiInput in = gui_poll();
-        if (in.down & (HidNpadButton_Up | HidNpadButton_Down))
-            sel = 1 - sel;
+        if (in.nav_dir)
+            sel = (sel + in.nav_dir + options) % options;
         if (in.down & HidNpadButton_A) {
-            if (sel == 0) {
+            if (can_reload && sel == 0) {
+                if (gui_confirm(T(STR_RELOAD_TITLE),
+                                T(STR_RELOAD_CONFIRM_BODY),
+                                T(STR_RELOAD_NOW)))
+                    do_reload();
+                return;
+            }
+            if (sel == (can_reload ? 1 : 0)) {
                 log_line("reboot requested via appletRequestToReboot");
                 Result rc = appletRequestToReboot();
                 log_line("appletRequestToReboot rc=0x%x", rc);
@@ -2664,10 +3199,18 @@ static void screen_switch_done(void) {
         gui_text(px + 56, py + 44, 38, COL_GREEN, T(STR_SWITCH_DONE_TITLE));
         gui_text_wrap(px + 56, py + 120, 30, COL_SUB, T(STR_SWITCH_DONE_BODY),
                       pw - 112, 44, 6);
-        gui_row(px + 56, py + ph - 230, pw - 112, 84, sel == 0,
-                T(STR_REBOOT_NOW), NULL, NULL, COL_GREEN);
-        gui_row(px + 56, py + ph - 130, pw - 112, 84, sel == 1,
-                T(STR_EXIT_LATER), NULL, NULL, COL_GREEN);
+        int row_y = py + ph - 130 - (options - 1) * 100;
+        if (can_reload) {
+            gui_row(px + 56, row_y, pw - 112, 84, sel == 0,
+                    T(STR_RELOAD_NOW), NULL, NULL, COL_GREEN);
+            row_y += 100;
+        }
+        gui_row(px + 56, row_y, pw - 112, 84,
+                sel == (can_reload ? 1 : 0), T(STR_REBOOT_NOW), NULL,
+                NULL, COL_GREEN);
+        gui_row(px + 56, row_y + 100, pw - 112, 84,
+                sel == (can_reload ? 2 : 1), T(STR_EXIT_LATER), NULL,
+                NULL, COL_GREEN);
         gui_end();
     }
 }
@@ -2744,10 +3287,13 @@ static void screen_profiles(void) {
         int sel = view.sel;
         int chosen = -1;
         bool view_plugins = false;
+        bool delete_sel = false;
         if (in.down & HidNpadButton_A)
             chosen = sel;
         if (in.down & HidNpadButton_X)
             view_plugins = true;
+        if (in.down & HidNpadButton_Minus)
+            delete_sel = true;
         if (in.down & HidNpadButton_Y) {
             screen_snapshot();
             list_view_init(&view);
@@ -2761,8 +3307,9 @@ static void screen_profiles(void) {
         gui_text(120, 190, 38, COL_TEXT, T(STR_PROFILES_TITLE));
         gui_list_position(g_profile_count, sel);
         char hint[256];
-        snprintf(hint, sizeof(hint), "%s   X: %s   Y: %s", T(STR_HINT_LIST),
-                 T(STR_MENU_PLUGINS), T(STR_SNAPSHOT_NOW));
+        snprintf(hint, sizeof(hint), "%s   X: %s   Y: %s   -: %s",
+                 T(STR_HINT_LIST), T(STR_MENU_PLUGINS),
+                 T(STR_SNAPSHOT_NOW), T(STR_DELETE));
         if (g_profile_count == 0) {
             gui_text_wrap(120, 280, 30, COL_AMBER, T(STR_NO_PROFILES), 1680,
                           44, 3);
@@ -2803,6 +3350,35 @@ static void screen_profiles(void) {
             screen_profile_plugins(&g_profiles[sel]);
             continue;
         }
+        if (delete_sel && g_profile_count > 0) {
+            const Profile* p = &g_profiles[sel];
+            if (sel == g_current_match) {
+                gui_message(T(STR_DELETE_CONFIRM_TITLE),
+                            T(STR_DELETE_REFUSED_LIVE));
+                continue;
+            }
+            char title[256], body[1024];
+            snprintf(title, sizeof(title), "%s: %s",
+                     T(STR_DELETE_CONFIRM_TITLE), p->id);
+            snprintf(body, sizeof(body),
+                     "%s [%s] / %d %s / %.1f MB\n%s: %s\n\n%s",
+                     p->meta.name, family_tag(p->family),
+                     p->meta.manifest.count, T(STR_FILES),
+                     manifest_total_size(&p->meta.manifest) / 1048576.0,
+                     T(STR_CREATED), p->meta.created,
+                     T(STR_DELETE_CONFIRM_BODY));
+            if (!gui_confirm(title, body, T(STR_DELETE)))
+                continue;
+            static Profile del_copy;
+            del_copy = *p;
+            char err[512] = "";
+            bool ok = profile_delete(&del_copy, err, sizeof(err));
+            rescan_all();
+            gui_message(ok ? T(STR_DELETE_CONFIRM_TITLE)
+                           : T(STR_ERROR_TITLE),
+                        ok ? T(STR_DELETE_DONE) : err);
+            continue;
+        }
         if (chosen >= 0 && g_profile_count > 0) {
             const Profile* p = &g_profiles[chosen];
             if (!p->switchable) {
@@ -2834,6 +3410,8 @@ static void screen_profiles(void) {
                                         sizeof(err));
             rescan_all();
             if (ok) {
+                if (cap_prune_run("switch") > 0)
+                    rescan_all();
                 screen_switch_done();
                 return;
             }
@@ -3001,6 +3579,8 @@ static void screen_download(void) {
             bool ok = download_source_profile(s, dl_progress_cb, NULL, err,
                                               sizeof(err));
             rescan_all();
+            if (ok && cap_prune_run("download") > 0)
+                rescan_all();
             if (ok)
                 gui_message(T(STR_DOWNLOAD_TITLE), T(STR_DOWNLOAD_DONE));
             else {
@@ -3197,8 +3777,11 @@ static void screen_prev(void) {
             list_view_move(&view, count, page, in.nav_dir);
         int sel = view.sel;
         int chosen = -1;
+        bool delete_sel = false;
         if ((in.down & HidNpadButton_A) && count > 0)
             chosen = sel;
+        if ((in.down & HidNpadButton_Minus) && count > 0)
+            delete_sel = true;
         if (!gui_begin())
             continue;
         gui_background();
@@ -3217,8 +3800,32 @@ static void screen_prev(void) {
                 chosen = i;
         }
         gui_list_scrollbar(270, page * 118 - 16, count, page, view.top);
-        gui_footer(T(STR_HINT_LIST));
+        char hint[256];
+        snprintf(hint, sizeof(hint), "%s   -: %s", T(STR_HINT_LIST),
+                 T(STR_DELETE));
+        gui_footer(hint);
         gui_end();
+        if (delete_sel) {
+            if (sel == 0) {
+                gui_message(T(STR_DELETE_CONFIRM_TITLE),
+                            T(STR_DELETE_REFUSED_NEWEST_PREV));
+                continue;
+            }
+            char title[256], body[768];
+            snprintf(title, sizeof(title), "%s: kaihen.prev-%s",
+                     T(STR_DELETE_CONFIRM_TITLE), prevs[sel].stamp);
+            snprintf(body, sizeof(body), "%s\n\n%s", prevs[sel].kaihen_dir,
+                     T(STR_DELETE_CONFIRM_BODY));
+            if (!gui_confirm(title, body, T(STR_DELETE)))
+                continue;
+            PrevBackup del_copy = prevs[sel];
+            char err[512] = "";
+            bool ok = prev_delete(&del_copy, err, sizeof(err));
+            gui_message(ok ? T(STR_DELETE_CONFIRM_TITLE)
+                           : T(STR_ERROR_TITLE),
+                        ok ? T(STR_DELETE_DONE) : err);
+            continue;
+        }
         if (chosen >= 0) {
             if (g_current_match < 0) {
                 gui_message(T(STR_SNAPSHOT_PICK_TITLE),
@@ -3233,6 +3840,8 @@ static void screen_prev(void) {
             bool ok = restore_prev(&prevs[chosen], err, sizeof(err));
             rescan_all();
             if (ok) {
+                if (cap_prune_run("restore") > 0)
+                    rescan_all();
                 screen_switch_done();
                 return;
             }
@@ -3241,15 +3850,67 @@ static void screen_prev(void) {
     }
 }
 
+
+// Retention-cap setting (Issue #4): A cycles unlimited/3/5/10.
+// Lowering to a finite cap that would delete copies now asks
+// first, naming how many; cancelling leaves the setting alone.
+static void screen_cap(void) {
+    for (;;) {
+        if (!appletMainLoop())
+            return;
+        GuiInput in = gui_poll();
+        if (in.down & HidNpadButton_B)
+            return;
+        bool go = (in.down & HidNpadButton_A) != 0;
+        if (!gui_begin())
+            continue;
+        gui_background();
+        gui_text(120, 190, 38, COL_TEXT, T(STR_CAP_TITLE));
+        gui_text_wrap(120, 260, 30, COL_SUB, T(STR_CAP_BODY), 1680, 44,
+                      6);
+        char cur[128];
+        if (g_snapshot_cap > 0)
+            snprintf(cur, sizeof(cur), "%s: %d", T(STR_MENU_CAP),
+                     g_snapshot_cap);
+        else
+            snprintf(cur, sizeof(cur), "%s: %s", T(STR_MENU_CAP),
+                     T(STR_CAP_UNLIMITED));
+        gui_row(120, 600, 1680, 92, true, cur, NULL, NULL, COL_BLUE);
+        gui_footer(T(STR_HINT_LIST));
+        gui_end();
+        if (!go)
+            continue;
+        int next = cap_next_value(g_snapshot_cap);
+        int would_delete = cap_prune_count(next);
+        if (would_delete > 0) {
+            char body[768];
+            snprintf(body, sizeof(body), "%s (%d)\n\n%s",
+                     T(STR_MENU_CAP), next, T(STR_CAP_CONFIRM_BODY));
+            // Name the count plainly in the title line.
+            char title[256];
+            snprintf(title, sizeof(title), "%s: %d",
+                     T(STR_DELETE_CONFIRM_TITLE), would_delete);
+            if (!gui_confirm(title, body, T(STR_SELECT)))
+                continue;
+        }
+        g_snapshot_cap = next;
+        config_save();
+        log_line("snapshot cap set to %d", g_snapshot_cap);
+        if (cap_prune_run("cap setting") > 0)
+            rescan_all();
+    }
+}
+
 static void screen_home(void) {
     int sel = 0;
     static const int menu_ids[] = {STR_MENU_PROFILES, STR_MENU_PLUGINS,
                                    STR_MENU_DOWNLOAD, STR_MENU_PLUGIN_DL,
                                    STR_MENU_PREV, STR_SNAPSHOT_NOW,
+                                   STR_MENU_RELOAD, STR_MENU_CAP,
                                    STR_MENU_LANG};
-    const int menu_count = 7;
+    const int menu_count = 9;
     for (;;) {
-        if (!appletMainLoop())
+        if (!appletMainLoop() || g_must_exit_home)
             return;
         GuiInput in = gui_poll();
         if (in.down & HidNpadButton_Plus)
@@ -3263,10 +3924,10 @@ static void screen_home(void) {
             continue;
         gui_background();
         // Current environment card.
-        gui_round_rect(120, 190, 1680, 170, 20, COL_CARD);
-        gui_round_outline(120, 190, 1680, 170, 20, COL_LINE);
-        gui_text(156, 214, 28, COL_FAINT, T(STR_CURRENT));
-        gui_text(156, 252, 38, COL_TEXT, guess_text(guess_current_env()));
+        gui_round_rect(120, 178, 1680, 148, 20, COL_CARD);
+        gui_round_outline(120, 178, 1680, 148, 20, COL_LINE);
+        gui_text(156, 196, 28, COL_FAINT, T(STR_CURRENT));
+        gui_text(156, 230, 38, COL_TEXT, guess_text(guess_current_env()));
         char detail[512];
         long long hen_size = path_size(LIVE_KAIHEN "/bin/hen/main");
         snprintf(detail, sizeof(detail),
@@ -3276,22 +3937,35 @@ static void screen_home(void) {
                  g_current_match >= 0
                      ? g_profiles[g_current_match].id
                      : "-");
-        gui_text(156, 308, 26, COL_SUB, detail);
-        gui_text(120, 386, 28,
+        gui_text(156, 284, 26, COL_SUB, detail);
+        gui_text(120, 338, 28,
                  g_current_match >= 0 ? COL_GREEN : COL_AMBER,
                  g_current_match >= 0 ? T(STR_SNAPSHOT_OK)
                                       : T(STR_SNAPSHOT_MISSING));
         for (int i = 0; i < menu_count; i++) {
-            int y = 440 + i * 86;
+            int y = 382 + i * 68;
             const char* badge = NULL;
+            static char badge_buf[48];
             if (i == 0) {
-                static char badge_buf[32];
-                snprintf(badge_buf, sizeof(badge_buf), "%d", g_profile_count);
+                snprintf(badge_buf, sizeof(badge_buf), "%d",
+                         g_profile_count);
+                badge = badge_buf;
+            } else if (i == 6) {
+                badge = g_reload_support == RELOAD_SUPPORTED
+                            ? (g_lang ? "supported" : "対応")
+                            : (g_lang ? "needs 1.0.0+" : "1.0.0以降");
+            } else if (i == 7) {
+                if (g_snapshot_cap > 0)
+                    snprintf(badge_buf, sizeof(badge_buf), "%d",
+                             g_snapshot_cap);
+                else
+                    snprintf(badge_buf, sizeof(badge_buf), "%s",
+                             T(STR_CAP_UNLIMITED));
                 badge = badge_buf;
             }
-            gui_row(120, y, 1680, 76, i == sel, T(menu_ids[i]), NULL, badge,
-                    COL_BLUE);
-            if (tap_in(&in, 120, y, 1680, 76))
+            gui_row(120, y, 1680, 60, i == sel, T(menu_ids[i]), NULL,
+                    badge, COL_BLUE);
+            if (tap_in(&in, 120, y, 1680, 60))
                 chosen = i;
         }
         gui_footer(T(STR_HINT_HOME));
@@ -3304,12 +3978,16 @@ static void screen_home(void) {
             case 3: screen_plugin_download(); break;
             case 4: screen_prev(); break;
             case 5: screen_snapshot(); break;
-            case 6:
+            case 6: screen_reload(); break;
+            case 7: screen_cap(); break;
+            case 8:
                 g_lang = 1 - g_lang;
                 config_save();
                 log_line("language set to %s", g_lang ? "en" : "ja");
                 break;
             }
+            if (g_must_exit_home)
+                return;
             rescan_all();
         }
     }
@@ -3324,7 +4002,11 @@ int main(void) {
     g_log = fopen(LOG_PATH, "a");
     log_line("==== hen-switcher %s started ====", APP_VERSION);
     config_load();
-    log_line("language: %s", g_lang ? "en" : "ja");
+    log_line("language: %s, snapshot cap: %d", g_lang ? "en" : "ja",
+             g_snapshot_cap);
+    // Open the HEN session first: after a hot reload, sessions
+    // from the old HEN (hbmenu's included) are gone.
+    hen_probe();
 
     if (!gui_init() || !gui_font_load()) {
         // Text fallback: explain and wait for exit. (GUI is expected
@@ -3350,11 +4032,22 @@ int main(void) {
     log_line("profiles: %d, guess: %s", g_profile_count,
              guess_text(guess_current_env()));
     screen_home();
+    if (g_must_exit_home) {
+        // A reload replaced HEN/RO: close the whole program to
+        // HOME instead of returning to hbmenu.
+        __nx_applet_exit_mode = 1;
+        if (g_hen.session)
+            svcCloseHandle(g_hen.session);
+        gui_exit();
+        return 0;
+    }
     log_line("exited");
     if (g_net_ready) {
         sslExit();
         socketExit();
     }
+    if (g_hen.session)
+        svcCloseHandle(g_hen.session);
     gui_exit();
     if (g_log)
         fclose(g_log);

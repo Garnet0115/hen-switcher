@@ -910,4 +910,167 @@ static inline int family_order_cmp(HenFamily fa, const char* ida,
     return strcmp(ida ? ida : "", idb ? idb : "");
 }
 
+// ------------------------------------------------- deletion + cap
+//
+// Deletion is strictly scoped: a profile folder directly under
+// profiles/, or a prev backup (kaihen.prev-<stamp> plus its
+// hbmenu.prev-<stamp>.nro). These validators are the gate; the
+// recursive delete in main.c additionally re-checks the prefix of
+// every path it touches.
+
+// A deletable profile id: like profile_id_valid but longer, so
+// moved-aside copies ("okaihen.old-20261231-235959") qualify.
+// Still no leading dot, no "..", no separators.
+static inline bool profile_delete_id_ok(const char* id) {
+    if (!id || !id[0] || id[0] == '.')
+        return false;
+    size_t len = strlen(id);
+    if (len > 80)
+        return false;
+    for (size_t i = 0; i < len; i++) {
+        char c = id[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+                  c == '.';
+        if (!ok)
+            return false;
+    }
+    if (strstr(id, ".."))
+        return false;
+    return true;
+}
+
+// A prev-backup stamp as timestamp_str() writes it:
+// YYYYMMDD-HHMMSS (digits and one dash, fixed shape).
+static inline bool prev_stamp_ok(const char* stamp) {
+    if (!stamp || strlen(stamp) != 15 || stamp[8] != '-')
+        return false;
+    for (int i = 0; i < 15; i++) {
+        if (i == 8)
+            continue;
+        if (stamp[i] < '0' || stamp[i] > '9')
+            return false;
+    }
+    return true;
+}
+
+// Is this profile id a moved-aside old copy ("<id>.old-<stamp>")?
+// When stamp_out is given it receives the stamp part (for age
+// ordering); returns false for a live slot/download id.
+static inline bool profile_is_old_copy(const char* id, char* stamp_out,
+                                       size_t stamp_size) {
+    if (!id)
+        return false;
+    const char* p = strstr(id, ".old-");
+    if (!p || p == id)
+        return false;
+    const char* stamp = p + 5;
+    if (!prev_stamp_ok(stamp))
+        return false;
+    if (stamp_out && stamp_size)
+        snprintf(stamp_out, stamp_size, "%s", stamp);
+    return true;
+}
+
+// Retention cap for automatically accumulated old copies: prev
+// backups and moved-aside profiles. cap <= 0 means unlimited
+// (the default; nothing is ever pruned). A finite cap keeps the
+// newest `cap` unprotected entries of each kind and deletes the
+// older ones. Protected entries (the newest prev backup, a copy
+// matching the live set) are never deleted and do not count
+// toward the cap, so the kept total can exceed it.
+typedef enum {
+    CAP_KIND_PREV,
+    CAP_KIND_OLD_PROFILE,
+} CapKind;
+
+typedef struct {
+    CapKind kind;
+    char stamp[32]; // sortable age key, newest = largest
+    bool protected_;
+} CapItem;
+
+// Fill delete_flags[i] for each item. Returns how many to delete.
+static inline int cap_prune_select(const CapItem* items, int count, int cap,
+                                   bool* delete_flags) {
+    for (int i = 0; i < count; i++)
+        delete_flags[i] = false;
+    if (cap <= 0 || count <= 0)
+        return 0;
+    int to_delete = 0;
+    for (int i = 0; i < count; i++) {
+        if (items[i].protected_)
+            continue;
+        // Rank among unprotected entries of the same kind,
+        // newest first. Ties keep the earlier-listed entry.
+        int rank = 0;
+        for (int j = 0; j < count; j++) {
+            if (j == i || items[j].protected_ ||
+                items[j].kind != items[i].kind)
+                continue;
+            int c = strcmp(items[j].stamp, items[i].stamp);
+            if (c > 0 || (c == 0 && j < i))
+                rank++;
+        }
+        if (rank >= cap) {
+            delete_flags[i] = true;
+            to_delete++;
+        }
+    }
+    return to_delete;
+}
+
+// The cap values the UI cycles through (0 = unlimited).
+static inline int cap_next_value(int cap) {
+    switch (cap) {
+    case 0: return 3;
+    case 3: return 5;
+    case 5: return 10;
+    default: return 0;
+    }
+}
+
+static inline bool cap_value_valid(int cap) {
+    return cap == 0 || cap == 3 || cap == 5 || cap == 10;
+}
+
+// ------------------------------------------------------- hot reload
+//
+// kaiHEN hot reload (official 1.0.0+, HEN homebrew commands
+// 105 GetReloadStatus / 106 CancelReload / 107
+// ReloadHenFromApplication; see ouncebrew/kaihen-updater).
+// Support is detected by probing GetReloadStatus, never by
+// guessing from a version string: a HEN without the command
+// answers an error (KAIHEN_RESULT_UNKNOWN_COMMAND, or BadInput
+// on very old builds) and nothing has changed.
+
+typedef enum {
+    RELOAD_NO_SESSION,  // no HEN session (not started via hbmenu)
+    RELOAD_SUPPORTED,   // GetReloadStatus answered
+    RELOAD_UNSUPPORTED, // session ok, command refused
+} ReloadSupport;
+
+static inline ReloadSupport reload_support_decide(bool session_ok,
+                                                  unsigned status_rc) {
+    if (!session_ok)
+        return RELOAD_NO_SESSION;
+    return status_rc == 0 ? RELOAD_SUPPORTED : RELOAD_UNSUPPORTED;
+}
+
+// HenReloadPhase values (kaihen/protocol.h).
+enum {
+    RELOAD_PHASE_NONE = 0,
+    RELOAD_PHASE_WAITING = 1,
+    RELOAD_PHASE_RUNNING = 2,
+    RELOAD_PHASE_FAILED = 3,
+    RELOAD_PHASE_PLUGINS = 4,
+    RELOAD_PHASE_FINISHED = 5,
+};
+
+// A reload that reached Plugins/Finished is the new HEN running:
+// the caller's old sessions are gone and it must exit to HOME.
+static inline bool reload_phase_is_new_hen(unsigned phase) {
+    return phase == RELOAD_PHASE_PLUGINS || phase == RELOAD_PHASE_FINISHED;
+}
+
 #endif // HEN_SWITCHER_LOGIC_H

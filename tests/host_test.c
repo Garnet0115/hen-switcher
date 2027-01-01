@@ -461,6 +461,85 @@ static void test_family(void) {
     CHECK(family_order_cmp(FAMILY_OTHER, "aaa", FAMILY_OTHER, "aaa") == 0);
 }
 
+
+static void test_delete_cap(void) {
+    // Deletable profile ids, incl. moved-aside copies.
+    CHECK(profile_delete_id_ok("okaihen"));
+    CHECK(profile_delete_id_ok("official100-dl"));
+    CHECK(profile_delete_id_ok("okaihen.old-20261231-235959"));
+    CHECK(!profile_delete_id_ok(""));
+    CHECK(!profile_delete_id_ok(".tmp-snap-20261231-235959"));
+    CHECK(!profile_delete_id_ok(".."));
+    CHECK(!profile_delete_id_ok("../kaihen"));
+    CHECK(!profile_delete_id_ok("a/b"));
+    CHECK(!profile_delete_id_ok("a..b"));
+    CHECK(!profile_delete_id_ok(NULL));
+    // Prev stamps: exact YYYYMMDD-HHMMSS shape only.
+    CHECK(prev_stamp_ok("20261231-235959"));
+    CHECK(!prev_stamp_ok("20261231"));
+    CHECK(!prev_stamp_ok("2026-12-31-235959"));
+    CHECK(!prev_stamp_ok("2026123a-235959"));
+    CHECK(!prev_stamp_ok("../../etc/passwd"));
+    CHECK(!prev_stamp_ok(NULL));
+    // Old-copy recognition.
+    char stamp[32];
+    CHECK(profile_is_old_copy("okaihen.old-20261230-120000", stamp,
+                              sizeof(stamp)));
+    CHECK(strcmp(stamp, "20261230-120000") == 0);
+    CHECK(!profile_is_old_copy("okaihen", stamp, sizeof(stamp)));
+    CHECK(!profile_is_old_copy("official-dl", stamp, sizeof(stamp)));
+    CHECK(!profile_is_old_copy("x.old-notastamp", stamp, sizeof(stamp)));
+    CHECK(!profile_is_old_copy(".old-20261230-120000", stamp,
+                               sizeof(stamp)));
+
+    // Cap selection: per kind, newest kept, protected exempt.
+    CapItem items[] = {
+        {CAP_KIND_PREV, "20261231-100000", true},  // newest prev
+        {CAP_KIND_PREV, "20261230-100000", false},
+        {CAP_KIND_PREV, "20261229-100000", false},
+        {CAP_KIND_PREV, "20261228-100000", false},
+        {CAP_KIND_OLD_PROFILE, "20261231-090000", false},
+        {CAP_KIND_OLD_PROFILE, "20261230-090000", true}, // live match
+        {CAP_KIND_OLD_PROFILE, "20261229-090000", false},
+        {CAP_KIND_OLD_PROFILE, "20261228-090000", false},
+    };
+    bool flags[8];
+    // Unlimited: nothing.
+    CHECK(cap_prune_select(items, 8, 0, flags) == 0);
+    for (int i = 0; i < 8; i++)
+        CHECK(!flags[i]);
+    // Cap 1: keep newest unprotected of each kind; protected stay
+    // and do not count toward the cap.
+    CHECK(cap_prune_select(items, 8, 1, flags) == 4);
+    CHECK(!flags[0] && !flags[1] && flags[2] && flags[3]);
+    CHECK(!flags[4] && !flags[5] && flags[6] && flags[7]);
+    // Cap 3: everything fits (3 unprotected per kind).
+    CHECK(cap_prune_select(items, 8, 3, flags) == 0);
+    // Cap values the UI cycles.
+    CHECK(cap_next_value(0) == 3);
+    CHECK(cap_next_value(3) == 5);
+    CHECK(cap_next_value(5) == 10);
+    CHECK(cap_next_value(10) == 0);
+    CHECK(cap_value_valid(0) && cap_value_valid(3) &&
+          cap_value_valid(5) && cap_value_valid(10));
+    CHECK(!cap_value_valid(1) && !cap_value_valid(-3));
+}
+
+static void test_reload_gating(void) {
+    CHECK(reload_support_decide(false, 0) == RELOAD_NO_SESSION);
+    CHECK(reload_support_decide(true, 0) == RELOAD_SUPPORTED);
+    // Unknown command (HEN without hot reload) and any other
+    // refusal both mean unsupported; nothing was attempted.
+    CHECK(reload_support_decide(true, 0x1ba0a) == RELOAD_UNSUPPORTED);
+    CHECK(reload_support_decide(true, 0x123) == RELOAD_UNSUPPORTED);
+    CHECK(!reload_phase_is_new_hen(RELOAD_PHASE_NONE));
+    CHECK(!reload_phase_is_new_hen(RELOAD_PHASE_WAITING));
+    CHECK(!reload_phase_is_new_hen(RELOAD_PHASE_RUNNING));
+    CHECK(!reload_phase_is_new_hen(RELOAD_PHASE_FAILED));
+    CHECK(reload_phase_is_new_hen(RELOAD_PHASE_PLUGINS));
+    CHECK(reload_phase_is_new_hen(RELOAD_PHASE_FINISHED));
+}
+
 int main(void) {
     test_hash();
     test_manifest();
@@ -473,6 +552,8 @@ int main(void) {
     test_plugin_download();
     test_list_view();
     test_family();
+    test_delete_cap();
+    test_reload_gating();
     if (failures) {
         printf("%d failure(s)\n", failures);
         return 1;
