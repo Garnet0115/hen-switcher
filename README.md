@@ -1,5 +1,343 @@
 # hen-switcher
 
+**English** | [日本語](#日本語) | [中文](README.zh.md) | [한국어](README.ko.md) | [Español](README.es.md)
+
+A tool for switching between kaiHEN / SeanHeuc fork / okaihen /
+nx2-flow modified HEN profiles with one button on Switch 2 (kaiHEN
+environment). Plugin management and downloading HEN builds (saved as
+profiles) can also be done entirely in the tool itself.
+Author: Muse feat.Garnet
+
+*A profile switcher + plugin manager for kaiHEN / okaihen / nx2-flow
+modified HEN on Switch 2 (23.0.1, Civ7 autoloader). Snapshots the live
+`/kaihen` set, switches between stored profiles with hash verification
+and rename-swap, toggles plugins, and can download HEN builds from
+GitHub into stored profiles — never touching the live set.*
+
+> **Warning**: v0.1.x is a prototype. Switching and restoring are
+> protected by hash verification and rollback, but hardware testing is
+> still not sufficient. Always snapshot your current working
+> environment first, and make sure you understand the PC recovery steps
+> (below) before using it. Use at your own risk.
+
+## Features
+
+- **Profile list and switching**: Switch to a saved profile with one
+  button. Switching works as "copy to staging → hash verification →
+  rename-swap", and the previous environment is kept as
+  `/kaihen.prev-<timestamp>` (along with
+  `/hbmenu.prev-<timestamp>.nro`).
+  After switching, reboot and re-enter via Civ7 Load Game, or, on a
+  supporting HEN, activate it as-is with a reload (see below)
+  (switching alone does not change the HEN currently running)
+- **List scrolling and family color-coding** (v0.1.6): Even when there
+  are more profiles than fit on screen, you can scroll and select with
+  D-pad up/down (with hold-to-repeat) and stick up/down. A scrollbar
+  appears on the right edge and a position indicator such as "3/12" at
+  the top right. The same applies to the plugin list, the prev backup
+  list, and the plugin save-destination selection.
+  Profiles are color-coded and grouped by family
+  (official kaiHEN = blue, okaihen = orange, SeanHeuc fork = purple,
+  nx2-flow modified = green, other = gray). They can be told apart by
+  the color bar at the left edge of each row and the small tag on the
+  right, and they are ordered official → okaihen → SeanHeuc →
+  nx2-flow → other. The download screen and save-slot selection use
+  the same color-coding. The profile matching the current environment
+  has the usual "same as current" badge, and that row is already
+  selected when the list opens
+- **Snapshot required**: While the current environment does not match
+  any profile, neither switching nor prev restore can be performed.
+  This is a safeguard against losing an important environment.
+  Toggling a plugin enabled/disabled also breaks the match, so
+  snapshot again before switching
+- **Plugin settings**: Lists the current `/kaihen/plugins/` (both the
+  flat form `*.nso` and the folder form `<name>/<name>.nso`) and
+  `plugins-disabled/`, and A toggles enabled/disabled by moving them.
+  Changes take effect from the next boot. Unknown plugins or leftover
+  plugins can stop booting (they can be the cause of the autoloader
+  stalling). Pressing X in the profile list shows the plugins inside
+  that profile in a view-only display
+- **Download HEN**: Fetches from GitHub and saves as a profile
+  (the current `/kaihen` is not touched).
+  Downloads go to `*-dl` profiles, so they never overwrite or displace
+  the snapshot slots (`okaihen` / `official` / `nx2flow`)
+  - Official kaiHEN 20261201.1: the complete set of the
+    ouncebrew/kaihen date-based release → `official-dl`
+    (pinned to this version)
+  - Official kaiHEN 1.0.0: the complete set of ouncebrew/kaihen 1.0.0
+    → `official100-dl` (a separate option from `official-dl`)
+    * **Warning**: According to the 1.0.0 release notes, most
+    autoloaders need updates, and it may not boot via Civ VII or
+    Minecraft Bedrock (only SmileBASIC 4 is officially supported).
+    Downloading only saves a profile, but switching is at your own
+    risk. Always keep a known-good profile before trying it.
+    hpak / OunceShell are not included
+    (a profile is only `kaihen/` + `hbmenu.nro`)
+  - SeanHeuc kaiHEN fork: the complete set from SeanHeuc/kaihen
+    → `seanheuc-dl`. This is a leading fork that incorporates
+    unreleased changes from upstream main (plugin folder form, a
+    freeze fix when launching with R held, R-launch fixes for
+    Switch 1 / Switch 2 Edition, etc.).
+    It is also the base of the nx2-flow modified HEN profile.
+    * OunceShell is not included (a profile is only `kaihen/` +
+    `hbmenu.nro`)
+  - okaihen: a set with okaihen (hen/ro/attach/bootstrap) overlaid on
+    the official 20261201.1 base → `okaihen-dl`
+    (the base is pinned to the date-based release, not 1.0.0)
+    * Plugins such as nupvfs are not included. Copy any plugins you
+    need manually from a saved environment
+  - nx2-flow modified HEN: a set with nx2-flow's modified hen/ro
+    overlaid on the SeanHeuc/kaihen base → `nx2flow-dl`
+    (because the fork's README requires the SeanHeuc-based version)
+  - If a `*-dl` profile with the same name already exists, the old one
+    is moved aside to `profiles/<id>.old-<timestamp>` before saving
+    (it is not deleted)
+- **Download plugins**: Fetches individual plugins from GitHub and puts
+  them into the selected profile (the default is a saved profile.
+  They can also be put directly into the current environment, but in
+  that case a new snapshot is required before switching). A plugin
+  with the same name has the old one moved aside.
+  Plugins are placed according to the target profile's form
+  (flat / folder), and the NSO magic and hash are verified and recorded
+  - ftpd: NerdsMcGee/kaihen-ftpd-plugin (FTP server)
+  - ouncerpc: WeWaffles/ouncerpc (Discord Rich Presence.
+    A PC-side companion is required separately)
+  - kai-menu-music: WeWaffles/kai-menu-music (menu music.
+    A selector and WAV files are required separately)
+  - seedswap-sig: no standalone distribution. SeedSwap places it
+    itself when first adding to HOME (treated as manual placement)
+  - nupvfs: no standalone distribution. Keep your existing
+    `nupvfs.nso` safe
+  - Ultrahand / libinject: built into okaihen. No standalone
+    distribution
+- **kaiHEN reload** (v0.1.7, Issue #3): On a HEN with hot-reload
+  support (official kaiHEN 1.0.0 and later, and forks of that line),
+  you can swap to `/kaihen` (hen/ro) on the SD card and restart the
+  plugins without rebooting. It can also be chosen from the
+  switch-complete screen.
+  Support is determined by querying the HEN at startup, and on an
+  unsupported HEN (such as the date-based 20261201.1) the reason is
+  shown and it is not attempted.
+  When the reload finishes, this app closes to the HOME Menu
+  (it does not return to hbmenu). On failure, the current HEN keeps
+  running
+- **Deletion and retention cap** (v0.1.7, Issue #4): In the profile
+  list and the prev list, the − button deletes (with a confirmation
+  screen).
+  The profile matching the current environment and the newest prev
+  backup cannot be deleted. Switching the home menu's "retention cap
+  for old copies" between unlimited / 3 / 5 / 10 keeps prev backups
+  and moved-aside old profiles (`<id>.old-<timestamp>`) up to the cap
+  per HEN family, newest first, and automatically deletes older ones
+  (changed to per-family in v0.1.8. For example, with a cap of 3,
+  3 official, 3 SeanHeuc, and 3 okaihen are each kept. The copy
+  matching the current environment and the newest prev are always
+  excluded). The default is unlimited, and nothing is automatically
+  deleted. The setting is saved as `snapshot_cap=` in `config.txt`
+- **File manager** (v0.1.8): Browse the SD card and rename, copy,
+  move, delete, and create new folders
+  (A: open folder, X: operations, Y: new folder, B: up).
+  Folders come first, then name order, and sizes, dates, and free
+  space are shown. Copy/move use a destination-folder picker,
+  overwrites always ask for confirmation, and free space is checked
+  before copying.
+  The current environment (`/kaihen`, `/hbmenu.nro`) and this tool's
+  folder (`/switch/hen-switcher`) are protected, and while protection
+  is enabled (the default) they cannot be deleted, moved, or renamed.
+  It can be disabled from the home menu's "File-manager protection",
+  but even then a strong confirmation showing the target path appears
+  every time before the operation
+  (the setting is `filer_protect=on/off` in `config.txt`).
+  Places related to other homebrew apps or recovery, such as under
+  `/switch` and prev backups, always show a warning
+- **Long-row horizontal scrolling** (v0.1.9): When the text of the
+  selected row in a list does not fit in the row, after waiting about
+  0.8 seconds it scrolls sideways to show the end, pauses briefly,
+  returns, and repeats (for both the title line and the description
+  line below). Non-selected rows are shown truncated with "…" as
+  before. This applies to profile names, plugin names, file names in
+  the file manager, download entries, prev backups, plugin
+  download/save-destination selection, the home menu, and so on.
+  Text never slides under the family color bars/tags or status badges
+- **Prev backups**: Return to the previous environment from the
+  `/kaihen.prev-*` list (the current environment is moved aside as a
+  new prev)
+- **Language**: Japanese / English switching
+  (saved in `/switch/hen-switcher/config.txt`)
+- Controls: D-pad up/down (hold for continuous scrolling) or stick
+  up/down to select, A to confirm, B to go back, + to exit. Touch
+  selection is also supported
+
+## Installation
+
+1. Download `hen-switcher.nro` from the releases and copy it to
+   `/switch/hen-switcher/hen-switcher.nro` on the SD card
+2. Boot kaiHEN and open HEN Switcher from hbmenu
+
+## First thing to do (important)
+
+1. On startup, the current environment (whether it looks like okaihen)
+   and "whether it has been saved" are shown
+2. **First, use "Save current environment" to save the current
+   environment to a slot (e.g. `okaihen`).** The current `/kaihen` +
+   `hbmenu.nro` are copied wholesale to
+   `/switch/hen-switcher/profiles/okaihen/`, and per-file hashes
+   (FNV-1a 64) are recorded in `profile.txt`
+3. Until saving is done, switching and prev restore cannot be
+   performed (see "Features" above)
+
+## Prerequisite (network connection)
+
+A network connection is required only when using the download
+features.
+Before connecting the console to Wi-Fi, set up 90DNS.
+
+- Primary DNS: `163.172.141.219`
+- Secondary DNS: `207.246.121.77` (for Asia/Oceania)
+- Disable IPv6, or block it by putting `::` in both IPv6 DNS fields
+
+The only connection destinations are github.com / api.github.com and
+GitHub's CDN.
+Network (socket/SSL) is initialized only when the download screen is
+opened. However, the risk of connecting the console to the network
+itself (updates / bans) remains. Use at your own risk.
+
+## Layout on the SD card
+
+```
+/kaihen/                              current environment (read by the autoloader)
+/hbmenu.nro                           current hbmenu
+/kaihen.prev-YYYYMMDD-HHMMSS/         environment just before switching (older ones auto-deleted only when a cap is set)
+/hbmenu.prev-YYYYMMDD-HHMMSS.nro      hbmenu just before switching
+/switch/hen-switcher/hen-switcher.nro this tool
+/switch/hen-switcher/config.txt       language / retention cap / file-manager protection settings
+/switch/hen-switcher/hen-switcher.log log (check this if something fails)
+/switch/hen-switcher/profiles/<id>/   profile (kaihen/ + hbmenu.nro + profile.txt)
+/kaihen/plugins/                      enabled plugins
+/kaihen/plugins-disabled/             disabled plugins
+```
+
+To create a profile manually, simply place a `kaihen/` folder and
+`hbmenu.nro` inside `profiles/<any name>/` and it will appear in the
+list (if there is no `profile.txt`, hashes are computed at startup).
+The required files are `kaihen/bootstrap.bin`, `kaihen/bin/hen/main`,
+`kaihen/bin/ro/main`, and `kaihen/bin/game/main`.
+
+## Safety design
+
+- The write destinations for switching, saving, and downloading are
+  only under `/switch/hen-switcher/`, plus the rename-swap of
+  `/kaihen` and `/hbmenu.nro`
+- Deletion is strictly limited in scope. Manual deletion
+  (− button, with confirmation) covers only profiles directly under
+  `profiles/` and `kaihen.prev-<timestamp>`, and refuses the profile
+  matching the current environment and the newest prev.
+  Automatic deletion by the retention cap (default: unlimited,
+  per family) also targets only old prev backups and moved-aside old
+  profiles
+- The file manager handles only inside the SD card (`sdmc:/`).
+  The current environment and this tool's folder are protected, and
+  while protection is enabled, deletion, moving, and renaming are
+  refused. Even if protection is disabled, a strong confirmation
+  appears every time. Overwrites also always ask for confirmation
+- Before switching, a free-space check and hash verification of the
+  staged set are performed, and if they fail, no switch happens
+- If a failure occurs partway through renaming, it rolls back in
+  reverse order.
+  After switching, hashes are verified once more
+- Downloads only save profiles and never write to the current
+  environment. Dangerous zip paths (absolute paths, `..`) are rejected
+- Download destinations are separated into `*-dl` profiles and never
+  overwrite snapshot slots
+
+## PC recovery steps
+
+If it no longer boots after switching, insert the SD card into a PC
+and:
+
+1. Rename `/kaihen` to something like `/kaihen.bad` (do not delete it)
+2. Rename the most recent `/kaihen.prev-<timestamp>` to `/kaihen`
+3. If also restoring hbmenu, move `/hbmenu.nro` aside and rename
+   `/hbmenu.prev-<timestamp>.nro` to `/hbmenu.nro`
+4. Put it back in the console, reboot, and enter via Civ7 Load Game
+
+To restore from a saved profile, copy (or rename)
+`profiles/<id>/kaihen` to `/kaihen`.
+
+## Notes
+
+- This is a v0.1.x prototype. Some items remain unverified on hardware
+- The downloadable okaihen is combined with the official 20261201.1
+  base, and version compatibility is unverified. Always save your
+  current working environment first
+- Official kaiHEN 1.0.0 (`official100-dl`) is not guaranteed to boot
+  with the Civ VII autoloader (see the warning above).
+  Before switching, prepare a known-good profile and the PC recovery
+  steps
+
+## Build
+
+devkitPro + ounce-devkit (for Switch 2) are required.
+
+```sh
+export DEVKITPRO=/opt/devkitpro
+make
+```
+
+Configuration used during development:
+
+- devkitA64 r29.2, switch-tools, switch-zlib (with minizip bundled)
+- libounce 20261127 / libkaihen 20261201.1 (official ouncebrew packages)
+
+The icon (`icon.jpg`) is a binary and is not included in the
+repository.
+Regenerate it before building (if it is missing, the build uses the
+libnx default icon):
+
+```sh
+python3 tools/make_icon.py
+```
+
+The font is Noto Sans CJK JP (OFL, see `tools/licenses/`), baked at
+exactly the sizes used in the UI (26/30/34/38/44/48px) as pre-generated
+headers (`source/font_noto*.h`) included in the repository.
+String/glyph consistency check:
+
+```sh
+python3 tools/check_strings.py
+```
+
+Host-side tests (hashes, manifests, safety checks, etc.):
+
+```sh
+cd tests && cc -I../source -o host_test host_test.c && ./host_test
+```
+
+## History
+
+v0.1.0 was the first version (the latest is v0.1.9).
+See [CHANGELOG.md](CHANGELOG.md).
+
+## Credits
+
+- ouncebrew (kaiHEN / libounce / ounce-devkit / kaihen-updater.
+  The reload method is modeled on kaihen-updater)
+- MarioMasta64 (proposals in Issue #3 / #4)
+- Doofenshmirtz-Homebrew-Incorporated (okaihen)
+- Olmectron (nx2-flow), SeanHeuc (kaiHEN fork)
+- Bundled font: Noto Sans CJK JP
+  (SIL Open Font License 1.1, see `tools/licenses/`)
+
+## About the author
+
+I live in Japan and call myself an ideas man. I think I have curiosity and imagination, but I can't program at all, so I leave that side to my reliable partner. Respect to the pioneers around the world. And please, send me your opinions and any edge cases you notice — the more, the better.
+
+## License
+
+GPL-3.0-or-later ([LICENSE](LICENSE)).
+
+## 日本語
+
 Switch 2（kaiHEN環境）で、kaiHEN / SeanHeuc フォーク / okaihen /
 nx2-flow 改変 HEN の
 プロファイルをワンボタンで切り替えるツールです。プラグイン管理と、
@@ -17,7 +355,7 @@ GitHub into stored profiles — never touching the live set.*
 > 十分ではありません。必ず現在の動作環境を最初に保存し、PC での
 > 復旧手順（下記）を把握したうえで使ってください。自己責任でどうぞ。
 
-## 特徴
+### 特徴
 
 - **プロファイル一覧・切替**: 保存済みプロファイルへワンボタン切替。
   切替は「ステージングにコピー→ハッシュ検証→リネーム入れ替え」で
@@ -147,13 +485,13 @@ GitHub into stored profiles — never touching the live set.*
 - 操作: 十字キー上下（長押しで連続スクロール）かスティック上下で
   選択、A 決定、B 戻る、+ 終了。タッチでも選べます
 
-## 入れ方
+### 入れ方
 
 1. リリースから `hen-switcher.nro` をダウンロードし、SD カードの
    `/switch/hen-switcher/hen-switcher.nro` にコピーする
 2. kaiHEN を起動し、hbmenu から HEN Switcher を開く
 
-## 最初にやること（重要）
+### 最初にやること（重要）
 
 1. 起動すると現在の環境（okaihen らしいかどうか）と
    「保存済みかどうか」が表示されます
@@ -164,7 +502,7 @@ GitHub into stored profiles — never touching the live set.*
    `profile.txt` に記録されます
 3. 保存が済むまで切替・prev 復元は実行できません（上記「特徴」参照）
 
-## 前提（ネット接続）
+### 前提（ネット接続）
 
 ダウンロード機能を使う場合のみネット接続が必要です。
 本体を Wi-Fi につなぐ前に、90DNS を設定してください。
@@ -178,7 +516,7 @@ GitHub into stored profiles — never touching the live set.*
 初期化します。ただし本体をネットに接続すること自体のリスク
 （更新・BAN）は残ります。自己責任でどうぞ。
 
-## SD カード上の配置
+### SD カード上の配置
 
 ```
 /kaihen/                              現在の環境（オートローダーが読む）
@@ -199,7 +537,7 @@ GitHub into stored profiles — never touching the live set.*
 必須ファイルは `kaihen/bootstrap.bin`、`kaihen/bin/hen/main`、
 `kaihen/bin/ro/main`、`kaihen/bin/game/main` です。
 
-## 安全設計
+### 安全設計
 
 - 切替・保存・ダウンロードの書き込み先は
   `/switch/hen-switcher/` 配下と、`/kaihen`・`/hbmenu.nro` の
@@ -222,7 +560,7 @@ GitHub into stored profiles — never touching the live set.*
 - ダウンロード先は `*-dl` プロファイルに分離され、保存スロットを
   上書きすることはありません
 
-## PC での復旧手順
+### PC での復旧手順
 
 切替後に起動しなくなったら、SD カードを PC に挿して:
 
@@ -235,7 +573,7 @@ GitHub into stored profiles — never touching the live set.*
 保存済みプロファイルから戻す場合は `profiles/<id>/kaihen` を
 `/kaihen` にコピー（またはリネーム）してください。
 
-## 注意
+### 注意
 
 - v0.1.x プロトタイプです。実機未検証の項目が残っています
 - okaihen のダウンロード版は公式 20261201.1 ベースとの
@@ -245,7 +583,7 @@ GitHub into stored profiles — never touching the live set.*
   オートローダーで起動できる保証がありません（上記注意参照）。
   切替前に動くプロファイルと PC 復旧手順を用意してください
 
-## ビルド
+### ビルド
 
 devkitPro + ounce-devkit（Switch 2向け）が必要です。
 
@@ -282,12 +620,12 @@ python3 tools/check_strings.py
 cd tests && cc -I../source -o host_test host_test.c && ./host_test
 ```
 
-## 履歴
+### 履歴
 
 v0.1.0 が最初の版です（最新は v0.1.9）。
 [CHANGELOG.md](CHANGELOG.md) を参照してください。
 
-## クレジット
+### クレジット
 
 - ouncebrew（kaiHEN / libounce / ounce-devkit / kaihen-updater。
   リロードの方式は kaihen-updater を参考にしています）
@@ -297,141 +635,10 @@ v0.1.0 が最初の版です（最新は v0.1.9）。
 - 同梱フォント: Noto Sans CJK JP
   （SIL Open Font License 1.1、`tools/licenses/` 参照）
 
-## 作者について
+### 作者について
 
-日本在住、自称アイデアマンです。
-興味と発想力はあるのかと思いますが、プログラミングが全然できないので、そっち方面は頼れる相棒に任せてます。
-世界中の先駆者に敬意を。
-そしてみんなの意見や、気になるエッジケースはドシドシ連絡ください。
+日本在住、自称アイデアマンです。興味と発想力はあるのかと思いますが、プログラミングが全然できないので、そっち方面は頼れる相棒に任せてます。世界中の先駆者に敬意を。そしてみんなの意見や、気になるエッジケースはドシドシ連絡ください。
 
-## ライセンス
+### ライセンス
 
 GPL-3.0-or-later（[LICENSE](LICENSE)）。
-
-## English
-
-hen-switcher switches kaiHEN profiles (official kaiHEN / SeanHeuc
-fork / okaihen / nx2-flow modified HEN) on Switch 2 (23.0.1, Civ7 autoloader), manages
-plugins, and can download HEN builds from GitHub into stored profiles.
-Author: Muse feat.Garnet.
-
-> **Warning:** v0.1.x is a prototype and not yet fully
-> hardware-verified. Snapshot your current working set first, and know
-> the PC recovery steps below before switching. Use at your own risk.
-
-Install: download `hen-switcher.nro` from the releases, copy it to
-`/switch/hen-switcher/` on the SD card, and launch from hbmenu.
-
-First run: snapshot the current set into a slot (e.g. `okaihen`)
-before anything else. Switching and prev-restore are refused until the
-live `/kaihen` + `hbmenu.nro` exactly match a stored profile manifest
-(per-file FNV-1a 64 hashes in `profile.txt`). Toggling a plugin also
-breaks the match; snapshot again before switching.
-
-Features:
-
-- One-button profile switch: stage copy -> hash verify -> rename-swap.
-  The previous set is kept as `/kaihen.prev-<timestamp>` (+ hbmenu
-  backup). The switch alone does not change the running HEN:
-  reboot + Civ7 Load Game re-entry, or hot-reload (below) on a
-  supporting HEN, applies the new set
-- Plugin manager for the live set: both flat `*.nso` and folder
-  `<name>/<name>.nso` layouts, toggle via `plugins-disabled/`, applies
-  next boot. Unknown/leftover plugins can stall boot. Read-only plugin
-  list per profile (X in the profile list)
-- In-tool HEN download from GitHub into a stored profile only (live
-  set untouched; keep 90DNS as-is — primary `163.172.141.219`,
-  secondary `207.246.121.77` for Asia/Oceania, IPv6 blocked):
-  official kaiHEN 20261201.1 full set (`official-dl`, pinned to
-  the date-based line); official kaiHEN 1.0.0 full set as a
-  separate entry (`official100-dl`) — **warning:** its release
-  notes say most autoloaders need updates and Civ VII / Minecraft
-  Bedrock may not load it (only SmileBASIC 4 is officially
-  supported), so switching to it is at your own risk; keep a
-  known-good profile. hpak / OunceShell are not included.
-  SeanHeuc kaiHEN fork
-  full set (`seanheuc-dl`, a fork ahead of upstream — plugin folders,
-  R-launch freeze fix, Switch 1 / Switch 2 Edition R-launch fixes;
-  also the base of the nx2-flow profile; OunceShell not included);
-  okaihen overlaid on the
-  official 20261201.1 base (`okaihen-dl`, no nupvfs or other
-  plugins included);
-  nx2-flow modified hen/ro overlaid on the SeanHeuc base its README
-  requires (`nx2flow-dl`). Downloads go to `*-dl` profiles and can
-  never overwrite or displace a snapshot slot; an existing `*-dl`
-  profile is moved aside to `<id>.old-<timestamp>`, never deleted
-- Hot reload (v0.1.7, Issue #3): on a HEN with hot reload
-  (official kaiHEN 1.0.0+ and forks based on it), replace the
-  running HEN/RO with `/kaihen` on the SD card and restart the
-  plugins, without rebooting; also offered right after a switch.
-  Support is probed from the running HEN at startup; on an
-  unsupported HEN (date-based builds such as 20261201.1) the tool
-  explains and does not attempt it. After a reload the app closes
-  to the HOME Menu (not hbmenu); on failure the old HEN keeps
-  running
-- Deletion + retention cap (v0.1.7, Issue #4): Minus in the
-  profile / prev lists deletes a stored profile or an old prev
-  backup, with confirmation. The profile matching the live set
-  and the newest prev backup can never be deleted. The home-menu
-  cap (unlimited / 3 / 5 / 10, default unlimited, saved as
-  `snapshot_cap=` in `config.txt`) prunes old copies only — prev
-  backups and moved-aside profiles, per HEN family since v0.1.8
-  (cap 3 keeps 3 official + 3 SeanHeuc + 3 okaihen), oldest
-  first — never the live-matching copy or the newest prev
-- File manager (v0.1.8): browse the SD card; rename / copy /
-  move / delete / create folder (A open, X operations, Y new
-  folder, B up), folders first then name, with sizes, dates and
-  free space. Copy/move pick a destination folder; overwrites
-  always confirm; copy checks free space first. The live set
-  (`/kaihen`, `/hbmenu.nro`) and this tool's own folder
-  (`/switch/hen-switcher`) are protected: while protection is ON
-  (default) they cannot be deleted, moved or renamed in the
-  filer. The home-menu "File-manager protection" setting can
-  turn it OFF, but then every such operation still shows a
-  strong confirmation naming the path (saved as
-  `filer_protect=on/off` in `config.txt`). `/switch` and
-  kaihen-adjacent paths (prev backups) always warn
-- Long-row marquee (v0.1.9): when the selected list row's text
-  (title and sub line) is wider than the row, it rests about
-  0.8s in ellipsis form, scrolls sideways to reveal the end,
-  pauses, scrolls back, and loops while selected. Non-selected
-  rows stay ellipsis-truncated. Applies to profile names,
-  plugin names, filer filenames, download entries, prev
-  backups, plugin download/target rows and the home menu; text
-  never slides under family color bars/tags or status badges
-- Prev-backup restore, JA/EN toggle persisted in `config.txt`,
-  D-pad/stick (hold to keep scrolling) + touch. Lists scroll with a
-  scrollbar and a position indicator (e.g. 3/12); profiles are
-  color-coded and grouped by HEN family (official blue, okaihen
-  orange, SeanHeuc purple, nx2-flow green, other gray), with the
-  profile matching the live set badged and pre-selected.
-  Log at `/switch/hen-switcher/hen-switcher.log`
-
-Safety: switch/snapshot/download writes are limited to
-`/switch/hen-switcher/` plus the rename-swap of `/kaihen` and
-`/hbmenu.nro`. Profile/prev deletion is scoped to
-`profiles/<id>` and `kaihen.prev-<timestamp>` (+ its hbmenu file),
-with the live-matching profile and newest prev always refused.
-The file manager stays inside `sdmc:/`; the live set and the
-tool's own folder are protected (toggleable, default ON, strong
-confirmation when OFF), and overwrites always confirm. Free-space check and hash
-verification run before switching; rename failures roll back in
-reverse order; the swapped set is verified again afterwards.
-Dangerous zip paths (absolute, `..`) are rejected.
-
-PC recovery: rename `/kaihen` aside, rename the newest
-`/kaihen.prev-*` back to `/kaihen` (same for hbmenu), reboot, re-enter
-via Civ7 Load Game. Or copy `profiles/<id>/kaihen` to `/kaihen`.
-
-Build: devkitPro + ounce-devkit, `export DEVKITPRO=/opt/devkitpro &&
-make`. `icon.jpg` is a binary and not in git; regenerate it with
-`python3 tools/make_icon.py` before building (otherwise the libnx
-default icon is used). Host tests:
-`cd tests && cc -I../source -o host_test host_test.c && ./host_test`.
-
-License: GPL-3.0-or-later. Bundled font: Noto Sans CJK JP (OFL 1.1,
-see `tools/licenses/`).
-
-## About the author
-
-I live in Japan and call myself an ideas man. I think I have curiosity and imagination, but I can't program at all, so I leave that side to my reliable partner. Respect to the pioneers around the world. And please, send me your opinions and any edge cases you notice — the more, the better.
